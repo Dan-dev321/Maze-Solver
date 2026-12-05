@@ -1,0 +1,826 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maze Solver – Q-learning lab</title>
+<style>
+  :root {
+    --page: #f9f9f9; --panel: #ffffff; --ink: #191919; --muted: #666666;
+    --rule: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
+    --accent: #257de0; --start: rgb(27,138,122); --goal: rgb(217,138,28);
+    --wall: rgb(30,40,50); --path: rgb(220,60,60);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink);
+         font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { padding: 20px 24px 8px; }
+  header h1 { margin: 0; font-size: 22px; }
+  header p { margin: 4px 0 0; color: var(--muted); max-width: 900px; }
+  main { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 16px; padding: 16px 24px 24px; align-items: start; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .panel + .panel { margin-top: 16px; }
+  h2 { font-size: 15px; margin: 0 0 10px; }
+  h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 16px 0 6px; }
+  h3:first-of-type { margin-top: 0; }
+  .field { display: grid; grid-template-columns: 1fr 92px; gap: 2px 8px; align-items: center; margin-bottom: 8px; }
+  .field label { font-weight: 600; font-size: 13px; }
+  .field input, .field select { width: 100%; padding: 4px 6px; font: inherit; border: 1px solid var(--axis); border-radius: 6px; background: #fff; }
+  .field small { grid-column: 1 / -1; color: var(--muted); font-size: 12px; line-height: 1.35; }
+  button { font: inherit; padding: 7px 12px; border-radius: 7px; border: 1px solid var(--axis); background: #fff; cursor: pointer; }
+  button:hover { background: #f2f2f2; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.primary:hover { background: #1f6cc4; }
+  button:disabled { opacity: .45; cursor: default; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 12px; }
+  .seg { display: inline-flex; border: 1px solid var(--axis); border-radius: 7px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; padding: 5px 10px; }
+  .seg button + button { border-left: 1px solid var(--axis); }
+  .seg button.on { background: var(--ink); color: #fff; }
+  .toggles label { margin-right: 12px; user-select: none; cursor: pointer; }
+  #mazeWrap { position: relative; display: inline-block; }
+  #maze { display: block; border-radius: 6px; cursor: crosshair; touch-action: none; }
+  #tip { position: absolute; pointer-events: none; background: var(--ink); color: #fff; font-size: 12px; padding: 6px 8px;
+         border-radius: 6px; white-space: nowrap; display: none; z-index: 2; line-height: 1.45; }
+  #tip b { color: #ffd27a; }
+  .stats { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 8px; margin: 12px 0; }
+  @media (max-width: 600px) { .stats { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+  .stat { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+  .stat .k { font-size: 12px; color: var(--muted); }
+  .stat .v { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  #msg { min-height: 21px; margin: 8px 0 0; color: var(--muted); }
+  #msg.good { color: #006c10; } #msg.bad { color: #b3261e; }
+  #chartWrap { position: relative; }
+  #chart { display: block; width: 100%; height: 220px; }
+  #chartTip { position: absolute; pointer-events: none; background: var(--ink); color: #fff; font-size: 12px; padding: 5px 8px; border-radius: 6px; display: none; white-space: nowrap; }
+  .legend { display: flex; gap: 16px; font-size: 12px; color: var(--muted); margin-bottom: 4px; flex-wrap: wrap; }
+  .legend span::before { content: ""; display: inline-block; width: 14px; height: 0; border-top: 2px solid var(--accent); vertical-align: middle; margin-right: 6px; }
+  .legend .raw::before { border-top-color: rgba(37,125,224,.35); }
+  .legend .opt::before { border-top: 2px dashed var(--muted); }
+  .key { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .key i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 5px; }
+  #compareOut { font-size: 13px; margin-top: 8px; }
+  #compareOut table { border-collapse: collapse; margin-top: 6px; }
+  #compareOut td, #compareOut th { border-bottom: 1px solid var(--rule); padding: 4px 10px 4px 0; text-align: left; font-variant-numeric: tabular-nums; }
+  .ref { max-width: 860px; }
+  .ref details { border-top: 1px solid var(--rule); padding: 8px 0; }
+  .ref summary { font-weight: 600; cursor: pointer; font-size: 14px; }
+  .ref p, .ref li { color: #333; }
+  .formula { font-family: "Cambria Math", Georgia, serif; font-size: 17px; background: #f4f6f9; border-radius: 8px; padding: 10px 14px; margin: 8px 0; overflow-x: auto; white-space: nowrap; }
+  pre { background: #f4f6f9; border-radius: 8px; padding: 10px 12px; overflow-x: auto; font-size: 12.5px; line-height: 1.45; }
+  code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12.5px; }
+  .ref table { border-collapse: collapse; margin: 6px 0; }
+  .ref td, .ref th { border-bottom: 1px solid var(--rule); padding: 4px 12px 4px 0; text-align: left; vertical-align: top; }
+  kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--axis); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; background: #fff; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Maze Solver: a Q-learning lab</h1>
+  <p>An agent learns to get from the start (green) to the goal (orange) by trial and error. It doesn't know the maze. It only keeps a table of how good each move from each square seems, and improves it after every step. Draw your own maze, change the settings, and watch it learn.</p>
+</header>
+
+<main>
+  <!-- ============ SETTINGS ============ -->
+  <aside>
+    <div class="panel" id="settings">
+      <h2>Settings</h2>
+
+      <h3>Maze</h3>
+      <div class="field"><label for="rows">Height (rows)</label><input id="rows" type="number" min="2" max="40" step="1" value="10"><small>Number of rows. Changing the size resets learning.</small></div>
+      <div class="field"><label for="cols">Width (columns)</label><input id="cols" type="number" min="2" max="40" step="1" value="10"><small>Number of columns.</small></div>
+      <div class="field"><label for="density">Wall density (%)</label><input id="density" type="number" min="0" max="45" step="1" value="25"><small>Used by the "Random maze" button.</small></div>
+
+      <h3>Learning</h3>
+      <div class="field"><label for="alpha">Alpha α</label><input id="alpha" type="number" min="0.01" max="1" step="0.01" value="0.1"><small>Learning rate: how far each update moves an estimate towards its target.</small></div>
+      <div class="field"><label for="gamma">Gamma γ</label><input id="gamma" type="number" min="0" max="0.999" step="0.01" value="0.9"><small>Discount: how much future reward counts. A reward k steps away is worth γᵏ.</small></div>
+
+      <h3>Exploration</h3>
+      <div class="field"><label for="epsStart">Epsilon ε (start)</label><input id="epsStart" type="number" min="0" max="1" step="0.05" value="1"><small>Chance of a random move. 1 = fully random at first, 0 = never explores.</small></div>
+      <div class="field"><label for="epsDecay">ε decay</label><input id="epsDecay" type="number" min="0.5" max="1" step="0.005" value="0.99"><small>After each episode, ε is multiplied by this.</small></div>
+      <div class="field"><label for="epsMin">ε minimum</label><input id="epsMin" type="number" min="0" max="1" step="0.01" value="0.05"><small>ε never decays below this (unless it started at 0).</small></div>
+
+      <h3>Rewards</h3>
+      <div class="field"><label for="rGoal">Reach goal</label><input id="rGoal" type="number" step="1" value="100"><small>Reward for stepping onto the goal. Ends the episode.</small></div>
+      <div class="field"><label for="rStep">Each step</label><input id="rStep" type="number" step="0.5" value="-1"><small>A small cost per move, so shorter routes score higher.</small></div>
+      <div class="field"><label for="rWall">Hit wall / edge</label><input id="rWall" type="number" step="0.5" value="-5"><small>The agent stays where it is and pays this.</small></div>
+
+      <h3>Training</h3>
+      <div class="field"><label for="episodes">Episodes</label><input id="episodes" type="number" min="1" max="20000" step="10" value="500"><small>One episode = one attempt from the start until the goal or the step limit.</small></div>
+      <div class="field"><label for="maxSteps">Max steps / episode</label><input id="maxSteps" type="number" min="1" max="5000" step="10" value="200"><small>An attempt is cut off after this many moves.</small></div>
+      <div class="field"><label for="speed">Live speed</label>
+        <select id="speed">
+          <option value="watch">Watch steps</option>
+          <option value="1">1 / frame</option>
+          <option value="5" selected>5 / frame</option>
+          <option value="25">25 / frame</option>
+          <option value="100">100 / frame</option>
+        </select><small>Episodes per screen refresh. "Watch steps" animates every move. Can be changed while training runs.</small></div>
+      <div class="row" style="margin-top:12px">
+        <button id="resetDefaults">Reset settings to defaults</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ============ MAZE + RESULTS ============ -->
+  <section>
+    <div class="panel">
+      <div class="toolbar">
+        <div class="row">
+          <button class="primary" id="btnLive" title="Shortcut: L">▶ Train (live)</button>
+          <button id="btnInstant" title="Shortcut: T">Train instantly</button>
+          <button id="btnStop" disabled>Stop</button>
+          <button id="btnResetQ" title="Forget everything learned">Reset learning</button>
+        </div>
+        <div class="row">
+          <span style="color:var(--muted);font-size:12px">Click tool:</span>
+          <div class="seg" id="tools">
+            <button data-tool="wall" class="on">Wall</button>
+            <button data-tool="start">Start</button>
+            <button data-tool="goal">Goal</button>
+          </div>
+          <button id="btnRandom">Random maze</button>
+          <button id="btnClear">Clear walls</button>
+        </div>
+      </div>
+
+      <div id="mazeWrap"><canvas id="maze"></canvas><div id="tip"></div></div>
+
+      <div class="key">
+        <span><i style="background:var(--start)"></i>Start</span>
+        <span><i style="background:var(--goal)"></i>Goal</span>
+        <span><i style="background:var(--wall)"></i>Wall</span>
+        <span><i style="background:linear-gradient(90deg,rgb(250,250,245),rgb(70,130,210));border:1px solid var(--rule)"></i>Best Q value (pale = low, blue = high)</span>
+        <span><i style="background:var(--path);border-radius:50%"></i>Learned route</span>
+      </div>
+      <div class="toolbar toggles" style="margin:10px 0 0">
+        <label><input type="checkbox" id="showValues" checked> Colour by value <kbd>V</kbd></label>
+        <label><input type="checkbox" id="showNumbers" checked> Numbers <kbd>N</kbd></label>
+        <label><input type="checkbox" id="showArrows"> Best-move arrows <kbd>A</kbd></label>
+      </div>
+      <p id="msg"></p>
+
+      <div class="stats">
+        <div class="stat"><div class="k">Episode</div><div class="v" id="sEp">0</div></div>
+        <div class="stat"><div class="k">Current ε</div><div class="v" id="sEps">–</div></div>
+        <div class="stat"><div class="k">Steps last episode</div><div class="v" id="sSteps">–</div></div>
+        <div class="stat"><div class="k">Learned route / shortest</div><div class="v" id="sPath">–</div></div>
+      </div>
+
+      <h2>Steps per episode</h2>
+      <div class="legend"><span class="raw">each episode</span><span>20-episode average</span><span class="opt">shortest possible route</span></div>
+      <div id="chartWrap"><canvas id="chart"></canvas><div id="chartTip"></div></div>
+    </div>
+
+    <div class="panel">
+      <h2>Experiment: does exploration matter?</h2>
+      <p style="margin:0 0 8px;color:var(--muted)">Trains from scratch 20 times with ε starting at 1.0 (explores), then 20 times with ε = 0 (never explores), using your other settings. It then checks whether the learned route reaches the goal. The result might surprise you; section 3 of the reference below explains it.</p>
+      <button id="btnCompare" title="Shortcut: C">Run comparison</button>
+      <div id="compareOut"></div>
+    </div>
+
+    <!-- ============ REFERENCE ============ -->
+    <div class="panel ref">
+      <h2>How Q-learning works: quick reference</h2>
+
+      <details open>
+        <summary>1. The big idea</summary>
+        <p>The agent is never shown the maze. All it ever knows is <b>which square it is on</b> (a row and a column) and a <b>Q table</b>. For every square, the table holds 4 numbers: how good it currently thinks moving up, down, left or right <i>from that square</i> is. "Good" means the total reward it expects to collect from there to the end.</p>
+        <p>Every number starts at 0. The agent moves around, sees what reward each move gives, and nudges the numbers. After enough episodes, following the biggest number in each square leads to the goal by the shortest route.</p>
+        <p>Hover over any square in the maze to see its 4 Q values. The best one is highlighted.</p>
+      </details>
+
+      <details>
+        <summary>2. The Q table: values of moves, not of neighbours</summary>
+        <p><code>Q[r][c]</code> is a list of 4 numbers, and all 4 belong to square (r, c). <code>Q[r][c][1]</code> means "how good is moving <b>down</b> from (r, c)?". That move would take you to (r+1, c), but the number is stored at (r, c), because that's where the decision is made.</p>
+        <p>Storing values per move lets the table capture walls: if there's a wall below, "down" just costs −5 and leaves you where you are, so its value ends up low even if the square below is a good place to be.</p>
+<pre><code>Q = [[[0.0] * 4 for _ in range(N)] for _ in range(N)]   # N x N squares, 4 numbers each
+ACTIONS = [(-1, 0), (1, 0), (0, -1), (0, 1)]           # 0 up, 1 down, 2 left, 3 right</code></pre>
+      </details>
+
+      <details>
+        <summary>3. Choosing a move: ε-greedy</summary>
+        <p>With probability <b>ε</b> the agent makes a random move (<b>explore</b>). Otherwise it takes the move with the highest Q value (<b>exploit</b>), breaking ties at random so it isn't biased towards the move numbered first.</p>
+        <p>ε starts high (lots of random exploration while the table is empty) and is multiplied by the decay factor after each episode, down to the minimum. In general, an agent that never explores (ε = 0) can lock onto the first route it finds and never discover a better one.</p>
+        <p><b>But try the comparison experiment: in this maze, ε = 0 usually does just as well.</b> Two things in the code explore for it:</p>
+        <ul>
+          <li><b>Optimistic starting values.</b> Every Q value starts at 0, and every step costs −1. So a move the agent has already tried soon looks <i>worse</i> than one it hasn't (still 0), and the greedy choice keeps picking untried moves. This trick is called <i>optimistic initialisation</i>.</li>
+          <li><b>Random tie-breaking.</b> On a square it hasn't visited, all 4 values are 0, so "pick the best" is really "pick at random".</li>
+        </ul>
+        <p>Exploration through ε matters most when those don't apply: when values start high, when rewards aren't uniform, or in big environments where you can't afford to try everything.</p>
+<pre><code>def choose_action(state, eps):
+    if random.random() &lt; eps:
+        return random.randrange(4)                   # explore
+    r, c = state
+    values = Q[r][c]
+    best = max(values)
+    best_actions = [a for a in range(4) if values[a] == best]
+    return random.choice(best_actions)               # exploit</code></pre>
+      </details>
+
+      <details>
+        <summary>4. Learning from one step: the update rule</summary>
+        <p>After moving from square s with action a, getting reward r and landing on s′:</p>
+        <div class="formula">Q(s, a) &nbsp;←&nbsp; Q(s, a) + α · [ r + γ · max<sub>a′</sub> Q(s′, a′) − Q(s, a) ]</div>
+        <ul>
+          <li><b>Target</b> = r + γ · max Q(s′, ·): the reward you just got, plus the discounted value of the best move from where you landed. If the move ended the episode, the future part is 0.</li>
+          <li><b>Error</b> = target − old value: how wrong the old estimate was.</li>
+          <li><b>New value</b> = old + α × error. Rearranged, that's (1 − α)·old + α·target: a weighted average that moves part of the way towards the target.</li>
+        </ul>
+<pre><code>def update(state, action, reward, new_state, done):
+    r, c = state
+    nr, nc = new_state
+    best_next = 0 if done else max(Q[nr][nc])
+    old = Q[r][c][action]
+    Q[r][c][action] = old + alpha * (reward + gamma * best_next - old)</code></pre>
+        <p><b>Worked example</b> (α = 0.1, γ = 0.9): old = 0.5, step reward −1, best value at the new square = 2.0. Target = −1 + 0.9 × 2.0 = 0.8. Error = 0.3. New value = 0.5 + 0.1 × 0.3 = <b>0.53</b>.</p>
+      </details>
+
+      <details>
+        <summary>5. What α, γ and ε do</summary>
+        <table>
+          <tr><th>Setting</th><th>Too low</th><th>Too high</th></tr>
+          <tr><td>α (learning rate)</td><td>Learns very slowly</td><td>Jumpy: each new experience overwrites the last</td></tr>
+          <tr><td>γ (discount)</td><td>Short-sighted: a far-away goal barely registers</td><td>Values take longer to settle; near 1, the step cost dominates far squares less</td></tr>
+          <tr><td>ε (exploration)</td><td>Gets stuck on the first route found, or never finds the goal</td><td>Keeps wandering randomly, so "steps per episode" stays high</td></tr>
+        </table>
+      </details>
+
+      <details>
+        <summary>6. Why the numbers on the grid look the way they do</summary>
+        <p>Once learning settles, the best Q value of a square d steps from the goal, following the best route, satisfies:</p>
+        <div class="formula">V(1) = 100, &nbsp;&nbsp; V(d) = −1 + 0.9 · V(d − 1) &nbsp;&nbsp;⟹&nbsp;&nbsp; V(d) = 110 · 0.9<sup>d−1</sup> − 10</div>
+        <p>So squares next to the goal head towards 100, two steps away 89, three away 79.1, and so on. Each square is worth "one step's cost plus 90% of the next square". The values drop as you move away from the goal, and following the larger number always leads you closer. With the default rewards, V(d) turns negative from about 24 steps out: a far square's expected step costs outweigh the discounted goal. The route is still correct, because what matters is which number is <i>bigger</i>, not its sign. (The numbers only reach these values after many visits. Early on they're smaller, because α = 0.1 only moves them 10% of the way each time.)</p>
+        <p>The good values spread <b>backwards from the goal</b>. The first time the agent stumbles onto the goal, only the square before it gets credit. Next time, the square before <i>that</i> sees a high value ahead and gets credit too. Watch the blue spreading out from the goal while live training runs.</p>
+      </details>
+
+      <details>
+        <summary>7. Rewards in this maze</summary>
+        <table>
+          <tr><th>Event</th><th>Default reward</th><th>Why</th></tr>
+          <tr><td>Step onto the goal</td><td>+100</td><td>What we want. The episode ends.</td></tr>
+          <tr><td>Normal step</td><td>−1</td><td>Encourages short routes</td></tr>
+          <tr><td>Bump a wall or the edge</td><td>−5</td><td>Discourages pointless moves. The agent stays put.</td></tr>
+        </table>
+        <p>Try a step reward of 0: the agent then only cares about the discount, and still prefers short routes because γᵏ shrinks with distance. Try a goal reward of 0, and nothing guides it at all.</p>
+      </details>
+
+      <details>
+        <summary>8. Glossary</summary>
+        <table>
+          <tr><td><b>State</b></td><td>Where the agent is: (row, column)</td></tr>
+          <tr><td><b>Action</b></td><td>One of the 4 moves</td></tr>
+          <tr><td><b>Reward</b></td><td>The number the environment gives after each move</td></tr>
+          <tr><td><b>Episode</b></td><td>One attempt from the start until the goal or the step limit</td></tr>
+          <tr><td><b>Policy</b></td><td>The rule for choosing moves. Here: ε-greedy on the Q table</td></tr>
+          <tr><td><b>Greedy route</b></td><td>Always taking the highest-valued move, with no randomness (the red dots)</td></tr>
+          <tr><td><b>Exploration / exploitation</b></td><td>Trying new moves vs using what you already know</td></tr>
+          <tr><td><b>Temporal-difference (TD) error</b></td><td>target − old value: the "surprise" each update corrects</td></tr>
+        </table>
+      </details>
+
+      <details>
+        <summary>9. Keyboard shortcuts</summary>
+        <p><kbd>L</kbd> train live · <kbd>T</kbd> train instantly · <kbd>C</kbd> run comparison · <kbd>V</kbd> colours · <kbd>N</kbd> numbers · <kbd>A</kbd> arrows · <kbd>Esc</kbd> stop</p>
+      </details>
+    </div>
+  </section>
+</main>
+
+<script>
+// =====================================================================
+// Settings
+// =====================================================================
+const FIELDS = ["rows","cols","density","alpha","gamma","epsStart","epsDecay","epsMin","rGoal","rStep","rWall","episodes","maxSteps"];
+const DEFAULTS = {};
+FIELDS.forEach(id => DEFAULTS[id] = document.getElementById(id).value);
+const P = {};
+function readParams() {
+  FIELDS.forEach(id => {
+    const el = document.getElementById(id);
+    let v = parseFloat(el.value);
+    if (!isFinite(v)) v = parseFloat(DEFAULTS[id]);
+    const lo = el.min !== "" ? parseFloat(el.min) : -Infinity, hi = el.max !== "" ? parseFloat(el.max) : Infinity;
+    P[id] = Math.min(hi, Math.max(lo, v));
+  });
+  P.rows = Math.round(P.rows); P.cols = Math.round(P.cols);
+  P.episodes = Math.round(P.episodes); P.maxSteps = Math.round(P.maxSteps);
+}
+readParams();
+
+// =====================================================================
+// Maze state
+// =====================================================================
+const ACTIONS = [[-1, 0], [1, 0], [0, -1], [0, 1]];   // 0 up, 1 down, 2 left, 3 right
+const ACTION_NAMES = ["up", "down", "left", "right"];
+let R = P.rows, C = P.cols;
+let walls = new Uint8Array(R * C);
+let start = [0, 0], goal = [R - 1, C - 1];
+let Q = new Float64Array(R * C * 4);
+let pathCells = [];
+let shortest = null;         // BFS length of the true shortest route
+let run = null;              // live-training state
+let log = [];                // [{steps, reached}] per episode, for the chart
+const idx = (r, c) => r * C + c;
+const same = (a, b) => a && b && a[0] === b[0] && a[1] === b[1];
+
+function resetQ() { Q = new Float64Array(R * C * 4); }
+
+// =====================================================================
+// Environment and agent (same logic as maze_builder.py)
+// =====================================================================
+function step(r, c, a) {
+  const nr = r + ACTIONS[a][0], nc = c + ACTIONS[a][1];
+  if (nr < 0 || nr >= R || nc < 0 || nc >= C || walls[idx(nr, nc)] === 1) return [r, c, P.rWall, false];
+  if (nr === goal[0] && nc === goal[1]) return [nr, nc, P.rGoal, true];
+  return [nr, nc, P.rStep, false];
+}
+
+function chooseAction(r, c, eps) {
+  if (Math.random() < eps) return Math.floor(Math.random() * 4);   // explore
+  const b = idx(r, c) * 4;
+  let best = -Infinity, bestActions = [];
+  for (let a = 0; a < 4; a++) {
+    const v = Q[b + a];
+    if (v > best) { best = v; bestActions = [a]; }
+    else if (v === best) bestActions.push(a);
+  }
+  return bestActions[Math.floor(Math.random() * bestActions.length)];  // exploit
+}
+
+function update(r, c, a, reward, nr, nc, done) {
+  const nb = idx(nr, nc) * 4;
+  const bestNext = done ? 0 : Math.max(Q[nb], Q[nb + 1], Q[nb + 2], Q[nb + 3]);
+  const i = idx(r, c) * 4 + a;
+  Q[i] = Q[i] + P.alpha * (reward + P.gamma * bestNext - Q[i]);
+}
+
+function decay(eps) {
+  // as train() in maze_builder.py: an agent that starts at 0 stays at 0
+  return Math.max(eps === 0 ? 0 : P.epsMin, eps * P.epsDecay);
+}
+
+function runEpisode(eps) {
+  let r = start[0], c = start[1], steps = 0, done = false;
+  for (let s = 0; s < P.maxSteps; s++) {
+    const a = chooseAction(r, c, eps);
+    const [nr, nc, reward, d] = step(r, c, a);
+    update(r, c, a, reward, nr, nc, d);
+    r = nr; c = nc; steps++;
+    if (d) { done = true; break; }
+  }
+  return { steps, reached: done };
+}
+
+function bestPath() {
+  // follow the highest-valued move from the start, no randomness
+  let r = start[0], c = start[1];
+  const path = [[r, c]];
+  for (let s = 0; s < Math.max(100, R * C); s++) {
+    const [nr, nc, , done] = step(r, c, chooseAction(r, c, 0));
+    r = nr; c = nc; path.push([r, c]);
+    if (done) break;
+  }
+  return path;
+}
+
+function bfsShortest() {
+  if (!start || !goal) return null;
+  const dist = new Int32Array(R * C).fill(-1);
+  const queue = [start]; dist[idx(start[0], start[1])] = 0;
+  for (let q = 0; q < queue.length; q++) {
+    const [r, c] = queue[q];
+    if (r === goal[0] && c === goal[1]) return dist[idx(r, c)];
+    for (const [dr, dc] of ACTIONS) {
+      const nr = r + dr, nc = c + dc;
+      if (nr < 0 || nr >= R || nc < 0 || nc >= C || walls[idx(nr, nc)] || dist[idx(nr, nc)] >= 0) continue;
+      dist[idx(nr, nc)] = dist[idx(r, c)] + 1; queue.push([nr, nc]);
+    }
+  }
+  return null;
+}
+
+// =====================================================================
+// Maze editing
+// =====================================================================
+function seededRandom(seed) {
+  return () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
+}
+function randomMaze(rand = Math.random) {
+  for (let attempt = 0; attempt < 500; attempt++) {
+    for (let i = 0; i < R * C; i++) walls[i] = rand() < P.density / 100 ? 1 : 0;
+    walls[idx(start[0], start[1])] = 0; walls[idx(goal[0], goal[1])] = 0;
+    if (bfsShortest() !== null) return;
+  }
+  walls.fill(0);
+}
+
+function resize(rows, cols) {
+  const old = walls, oR = R, oC = C;
+  R = rows; C = cols;
+  walls = new Uint8Array(R * C);
+  for (let r = 0; r < Math.min(R, oR); r++)
+    for (let c = 0; c < Math.min(C, oC); c++) walls[idx(r, c)] = old[r * oC + c];
+  if (start[0] >= R || start[1] >= C) start = [0, 0];
+  if (goal[0] >= R || goal[1] >= C) goal = [R - 1, C - 1];
+  if (same(start, goal)) start = [0, 0], goal = [R - 1, C - 1];
+  walls[idx(start[0], start[1])] = 0; walls[idx(goal[0], goal[1])] = 0;
+  mazeChanged();
+}
+
+function mazeChanged(text) {
+  // like clicking in maze_builder.py: editing the maze forgets what was learned
+  stopTraining();
+  resetQ(); pathCells = []; log = []; run = null;
+  document.getElementById("compareOut").innerHTML = "";
+  shortest = bfsShortest();
+  setMsg(text || (shortest === null ? "There's no route from start to goal. Remove some walls." : ""), shortest === null ? "bad" : "");
+  layout(); draw(); drawChart(); updateStats();
+}
+
+// =====================================================================
+// Training
+// =====================================================================
+function canTrain() {
+  if (shortest === null) { setMsg("There's no route from start to goal, so there's nothing to learn. Remove some walls first.", "bad"); return false; }
+  return true;
+}
+
+function startLive() {
+  readParams();
+  if (!canTrain()) return;
+  stopTraining();
+  resetQ(); pathCells = []; log = [];
+  run = { ep: 0, eps: P.epsStart, r: start[0], c: start[1], steps: 0, active: true };
+  setButtons(true); setMsg("Training… the blue spreads out from the goal as values are learned.");
+  requestAnimationFrame(frame);
+}
+
+function liveStep() {
+  // one move of the current episode; returns true when the episode ends
+  const a = chooseAction(run.r, run.c, run.eps);
+  const [nr, nc, reward, done] = step(run.r, run.c, a);
+  update(run.r, run.c, a, reward, nr, nc, done);
+  run.r = nr; run.c = nc; run.steps++;
+  if (done || run.steps >= P.maxSteps) {
+    log.push({ steps: run.steps, reached: done });
+    run.ep++; run.eps = decay(run.eps);
+    run.r = start[0]; run.c = start[1]; run.steps = 0;
+    if (run.ep >= P.episodes) finishTraining();
+    return true;
+  }
+  return false;
+}
+
+function frame() {
+  if (!run || !run.active) return;
+  readParams();
+  const speed = document.getElementById("speed").value;
+  if (speed === "watch") {
+    liveStep();
+  } else {
+    let n = parseInt(speed, 10);
+    while (n-- > 0 && run && run.active) { while (!liveStep()) {} }
+  }
+  draw(); drawChart(); updateStats();
+  if (run && run.active) requestAnimationFrame(frame);
+}
+
+function trainInstantly() {
+  readParams();
+  if (!canTrain()) return;
+  stopTraining();
+  resetQ(); pathCells = []; log = [];
+  let eps = P.epsStart;
+  for (let ep = 0; ep < P.episodes; ep++) { log.push(runEpisode(eps)); eps = decay(eps); }
+  run = { ep: P.episodes, eps, active: false };
+  finishTraining();
+}
+
+function finishTraining() {
+  if (run) run.active = false;
+  setButtons(false);
+  pathCells = bestPath();
+  const reached = same(pathCells[pathCells.length - 1], goal);
+  if (reached) {
+    const len = pathCells.length - 1;
+    setMsg(len === shortest ? `Solved: the learned route takes ${len} steps, which is the shortest possible.`
+                            : `Reached the goal in ${len} steps (the shortest possible is ${shortest}). Try more episodes or more exploration.`, "good");
+  } else {
+    setMsg("The learned route doesn't reach the goal. Try more episodes, a higher ε, or a different γ.", "bad");
+  }
+  draw(); drawChart(); updateStats();
+}
+
+function stopTraining() {
+  if (run && run.active) { run.active = false; pathCells = bestPath(); setMsg("Stopped. The red dots show the best route learned so far."); }
+  setButtons(false);
+}
+
+function compare() {
+  readParams();
+  if (!canTrain()) return;
+  stopTraining();
+  const out = document.getElementById("compareOut");
+  out.textContent = "Running 40 trainings…";
+  setTimeout(() => {
+    const rows = [];
+    for (const eps0 of [1.0, 0.0]) {
+      const lengths = [];
+      for (let k = 0; k < 20; k++) {
+        resetQ();
+        let eps = eps0;
+        for (let ep = 0; ep < P.episodes; ep++) { runEpisode(eps); eps = decay(eps); }
+        const p = bestPath();
+        lengths.push(same(p[p.length - 1], goal) ? p.length - 1 : null);
+      }
+      const found = lengths.filter(l => l !== null);
+      rows.push(`<tr><td>ε starts at ${eps0.toFixed(1)}</td><td>${found.length} / 20</td><td>${found.length ? Math.min(...found) : "–"}</td><td>${found.length ? (found.reduce((s, x) => s + x, 0) / found.length).toFixed(1) : "–"}</td></tr>`);
+    }
+    out.innerHTML = `<table><tr><th>Agent</th><th>Solved</th><th>Shortest route</th><th>Average route</th></tr>${rows.join("")}</table>
+      <p style="color:var(--muted);margin:6px 0 0">Shortest possible route: ${shortest} steps.</p>`;
+    resetQ(); pathCells = []; log = [];
+    draw(); drawChart(); updateStats();
+  }, 30);
+}
+
+// =====================================================================
+// Drawing the maze
+// =====================================================================
+const maze = document.getElementById("maze"), mctx = maze.getContext("2d");
+let CELL = 40;
+const COL = { bg: [200,200,200], start: [27,138,122], goal: [217,138,28], wall: [30,40,50], empty: [250,250,245], high: [70,130,210], path: [220,60,60] };
+const rgb = a => `rgb(${a[0]},${a[1]},${a[2]})`;
+const blend = (a, b, t) => a.map((x, i) => Math.round(x + (b[i] - x) * t));
+const maxQ = i => Math.max(Q[i*4], Q[i*4+1], Q[i*4+2], Q[i*4+3]);
+const anyQ = i => Q[i*4] || Q[i*4+1] || Q[i*4+2] || Q[i*4+3];
+
+function layout() {
+  const avail = Math.min(document.getElementById("mazeWrap").parentElement.clientWidth - 34, 760);
+  CELL = Math.max(14, Math.min(48, Math.floor(avail / C)));
+  const dpr = window.devicePixelRatio || 1;
+  maze.style.width = C * CELL + "px"; maze.style.height = R * CELL + "px";
+  maze.width = C * CELL * dpr; maze.height = R * CELL * dpr;
+  mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function draw() {
+  const showValues = document.getElementById("showValues").checked;
+  const showNumbers = document.getElementById("showNumbers").checked && CELL >= 26;
+  const showArrows = document.getElementById("showArrows").checked;
+
+  // range of values seen, to scale the colours
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < R * C; i++) if (!walls[i] && anyQ(i)) { const v = maxQ(i); lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  if (lo === Infinity) { lo = 0; hi = 1; }
+  if (hi === lo) hi = lo + 1;
+
+  mctx.fillStyle = rgb(COL.bg); mctx.fillRect(0, 0, C * CELL, R * CELL);
+  mctx.textAlign = "center"; mctx.textBaseline = "middle";
+  mctx.font = `${Math.max(9, Math.round(CELL * 0.27))}px system-ui, sans-serif`;
+  for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) {
+    const i = idx(r, c);
+    let color;
+    if (same([r, c], start)) color = COL.start;
+    else if (same([r, c], goal)) color = COL.goal;
+    else if (walls[i]) color = COL.wall;
+    else if (showValues && anyQ(i)) color = blend(COL.empty, COL.high, (maxQ(i) - lo) / (hi - lo));
+    else color = COL.empty;
+    mctx.fillStyle = rgb(color);
+    mctx.fillRect(c * CELL + 1, r * CELL + 1, CELL - 2, CELL - 2);
+
+    const cx = c * CELL + CELL / 2, cy = r * CELL + CELL / 2;
+    if (showArrows && !walls[i] && !same([r, c], goal) && anyQ(i)) {
+      let a = 0; for (let k = 1; k < 4; k++) if (Q[i*4+k] > Q[i*4+a]) a = k;
+      const [dr, dc] = ACTIONS[a], L = CELL * 0.32;
+      const ox = showNumbers ? dc * CELL * 0.08 : 0, oy = showNumbers ? dr * CELL * 0.08 : 0;
+      const x1 = cx - dc * L * 0.3 + ox, y1 = cy - dr * L * 0.3 + oy, x2 = cx + dc * L + ox, y2 = cy + dr * L + oy;
+      mctx.strokeStyle = "rgba(30,40,50,0.55)"; mctx.fillStyle = "rgba(30,40,50,0.55)"; mctx.lineWidth = 1.5;
+      mctx.beginPath(); mctx.moveTo(x1, y1); mctx.lineTo(x2, y2); mctx.stroke();
+      const h = CELL * 0.11;
+      mctx.beginPath(); mctx.moveTo(x2, y2);
+      mctx.lineTo(x2 - dc * h - dr * h * 0.8, y2 - dr * h - dc * h * 0.8);
+      mctx.lineTo(x2 - dc * h + dr * h * 0.8, y2 - dr * h + dc * h * 0.8);
+      mctx.closePath(); mctx.fill();
+    }
+    if (showNumbers && !walls[i] && !same([r, c], goal) && anyQ(i)) {
+      const v = maxQ(i);
+      let label = Math.abs(v) >= 10 ? v.toFixed(0) : v.toFixed(1);
+      if (label === "-0.0" || label === "-0") label = label.slice(1);
+      const dark = (color[0] + color[1] + color[2]) / 3 < 140;
+      mctx.fillStyle = dark ? "#fff" : rgb(COL.wall);
+      mctx.fillText(label, cx, cy + (showArrows ? -CELL * 0.18 : 0));
+    }
+  }
+
+  for (const [r, c] of pathCells) {
+    const off = showNumbers && !same([r, c], goal) ? CELL * 0.3 : 0;
+    mctx.fillStyle = rgb(COL.path);
+    mctx.beginPath(); mctx.arc(c * CELL + CELL / 2, r * CELL + CELL / 2 + off, Math.max(3, CELL * (off ? 0.08 : 0.12)), 0, 2 * Math.PI); mctx.fill();
+  }
+  if (run && run.active && document.getElementById("speed").value === "watch") {
+    mctx.strokeStyle = rgb(COL.path); mctx.lineWidth = 3;
+    mctx.beginPath(); mctx.arc(run.c * CELL + CELL / 2, run.r * CELL + CELL / 2, CELL * 0.3, 0, 2 * Math.PI); mctx.stroke();
+  }
+  if (hover) {
+    mctx.strokeStyle = rgb(COL.path); mctx.lineWidth = 2;
+    mctx.strokeRect(hover[1] * CELL + 1, hover[0] * CELL + 1, CELL - 2, CELL - 2);
+  }
+}
+
+// =====================================================================
+// Mouse: drawing walls, placing start/goal, hover tooltip
+// =====================================================================
+let tool = "wall", painting = null, hover = null;
+const tip = document.getElementById("tip");
+function cellAt(e) {
+  const rect = maze.getBoundingClientRect();
+  const c = Math.floor((e.clientX - rect.left) / CELL), r = Math.floor((e.clientY - rect.top) / CELL);
+  return r >= 0 && r < R && c >= 0 && c < C ? [r, c] : null;
+}
+function applyTool(cell, first) {
+  const [r, c] = cell;
+  if (tool === "wall") {
+    if (same(cell, start) || same(cell, goal)) return false;
+    if (first) painting = walls[idx(r, c)] ? 0 : 1;
+    if (walls[idx(r, c)] === painting) return false;
+    walls[idx(r, c)] = painting; return true;
+  }
+  if (tool === "start" && !same(cell, goal) && !same(cell, start)) { start = cell; walls[idx(r, c)] = 0; return true; }
+  if (tool === "goal" && !same(cell, start) && !same(cell, goal)) { goal = cell; walls[idx(r, c)] = 0; return true; }
+  return false;
+}
+maze.addEventListener("pointerdown", e => {
+  const cell = cellAt(e); if (!cell) return;
+  maze.setPointerCapture(e.pointerId);
+  if (applyTool(cell, true)) mazeChanged();
+  if (tool !== "wall") painting = null;
+  showTip(e, cell);
+});
+maze.addEventListener("pointermove", e => {
+  const cell = cellAt(e);
+  if (painting !== null && cell && tool === "wall" && applyTool(cell, false)) mazeChanged();
+  hover = cell; showTip(e, cell);
+  if (!(run && run.active)) draw();
+});
+maze.addEventListener("pointerup", () => { painting = null; });
+maze.addEventListener("pointerleave", () => { hover = null; tip.style.display = "none"; if (!(run && run.active)) draw(); });
+
+function showTip(e, cell) {
+  if (!cell) { tip.style.display = "none"; return; }
+  const [r, c] = cell, i = idx(r, c);
+  let html = `<div>Square (${r}, ${c})${same(cell, start) ? " · start" : ""}${same(cell, goal) ? " · goal" : ""}</div>`;
+  if (walls[i]) html += "<div>Wall</div>";
+  else if (same(cell, goal)) html += "<div>Episode ends here</div>";
+  else {
+    let best = 0; for (let k = 1; k < 4; k++) if (Q[i*4+k] > Q[i*4+best]) best = k;
+    const tied = !anyQ(i);
+    for (let k = 0; k < 4; k++) {
+      const line = `Q ${ACTION_NAMES[k].padEnd(5, " ")} ${Q[i*4+k].toFixed(2)}`;
+      html += `<div style="font-family:ui-monospace,monospace">${!tied && k === best ? "<b>" + line + "  ← best</b>" : line}</div>`;
+    }
+  }
+  tip.innerHTML = html; tip.style.display = "block";
+  const wrap = document.getElementById("mazeWrap").getBoundingClientRect();
+  let x = e.clientX - wrap.left + 14, y = e.clientY - wrap.top + 14;
+  if (x + tip.offsetWidth > wrap.width) x = e.clientX - wrap.left - tip.offsetWidth - 14;
+  if (y + tip.offsetHeight > wrap.height) y = e.clientY - wrap.top - tip.offsetHeight - 14;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+
+// =====================================================================
+// Chart: steps per episode
+// =====================================================================
+const chart = document.getElementById("chart"), cctx = chart.getContext("2d");
+const chartTip = document.getElementById("chartTip");
+const PAD = { l: 44, r: 12, t: 8, b: 28 };
+let chartHover = null;
+function movingAvg(i) { let s = 0, n = 0; for (let k = Math.max(0, i - 19); k <= i; k++) { s += log[k].steps; n++; } return s / n; }
+function chartGeom() {
+  const w = chart.clientWidth, h = chart.clientHeight;
+  const X = e => PAD.l + (w - PAD.l - PAD.r) * (P.episodes <= 1 ? 0 : e / (P.episodes - 1));
+  const Y = s => PAD.t + (h - PAD.t - PAD.b) * (1 - s / P.maxSteps);
+  return { w, h, X, Y };
+}
+function drawChart() {
+  const dpr = window.devicePixelRatio || 1;
+  const { w, h, X, Y } = chartGeom();
+  chart.width = w * dpr; chart.height = h * dpr; cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  cctx.clearRect(0, 0, w, h);
+  cctx.font = "11px system-ui, sans-serif"; cctx.fillStyle = "#666"; cctx.strokeStyle = "#e7e7e7"; cctx.lineWidth = 1;
+  // y gridlines
+  cctx.textAlign = "right"; cctx.textBaseline = "middle";
+  for (let k = 0; k <= 4; k++) {
+    const s = Math.round(P.maxSteps * k / 4), y = Y(s);
+    cctx.beginPath(); cctx.moveTo(PAD.l, y); cctx.lineTo(w - PAD.r, y); cctx.stroke();
+    cctx.fillText(s, PAD.l - 6, y);
+  }
+  // x labels
+  cctx.textAlign = "center"; cctx.textBaseline = "top";
+  for (let k = 0; k <= 4; k++) { const e = Math.round((P.episodes - 1) * k / 4); cctx.fillText(e + 1, X(e), h - PAD.b + 8); }
+  cctx.strokeStyle = "#c2c2c2"; cctx.beginPath(); cctx.moveTo(PAD.l, Y(0)); cctx.lineTo(w - PAD.r, Y(0)); cctx.stroke();
+  // shortest possible
+  if (shortest !== null && shortest <= P.maxSteps) {
+    cctx.strokeStyle = "#666"; cctx.setLineDash([4, 4]);
+    cctx.beginPath(); cctx.moveTo(PAD.l, Y(shortest)); cctx.lineTo(w - PAD.r, Y(shortest)); cctx.stroke(); cctx.setLineDash([]);
+  }
+  if (!log.length) {
+    cctx.fillStyle = "#666"; cctx.textAlign = "center"; cctx.textBaseline = "middle";
+    cctx.fillText("Train the agent to see how many steps each episode takes.", (PAD.l + w) / 2, (PAD.t + h - PAD.b) / 2);
+    return;
+  }
+  cctx.lineJoin = "round";
+  cctx.strokeStyle = "rgba(37,125,224,0.35)"; cctx.lineWidth = 1;
+  cctx.beginPath(); log.forEach((d, i) => i ? cctx.lineTo(X(i), Y(d.steps)) : cctx.moveTo(X(i), Y(d.steps))); cctx.stroke();
+  cctx.strokeStyle = "#257de0"; cctx.lineWidth = 2;
+  cctx.beginPath(); log.forEach((d, i) => i ? cctx.lineTo(X(i), Y(movingAvg(i))) : cctx.moveTo(X(i), Y(movingAvg(i)))); cctx.stroke();
+  if (chartHover !== null && chartHover < log.length) {
+    const x = X(chartHover);
+    cctx.strokeStyle = "#c2c2c2"; cctx.lineWidth = 1;
+    cctx.beginPath(); cctx.moveTo(x, PAD.t); cctx.lineTo(x, Y(0)); cctx.stroke();
+    cctx.fillStyle = "#257de0"; cctx.strokeStyle = "#fff"; cctx.lineWidth = 2;
+    cctx.beginPath(); cctx.arc(x, Y(movingAvg(chartHover)), 4, 0, 2 * Math.PI); cctx.fill(); cctx.stroke();
+  }
+}
+chart.addEventListener("mousemove", e => {
+  if (!log.length) return;
+  const rect = chart.getBoundingClientRect(), { w } = chartGeom();
+  const frac = (e.clientX - rect.left - PAD.l) / (w - PAD.l - PAD.r);
+  const i = Math.round(frac * (P.episodes - 1));
+  if (i < 0 || i >= log.length) { chartHover = null; chartTip.style.display = "none"; drawChart(); return; }
+  chartHover = i; drawChart();
+  const d = log[i];
+  chartTip.innerHTML = `Episode ${i + 1}: ${d.steps} steps${d.reached ? "" : " (gave up)"}<br>20-episode average: ${movingAvg(i).toFixed(1)}`;
+  chartTip.style.display = "block";
+  let x = e.clientX - rect.left + 12; if (x + chartTip.offsetWidth > rect.width) x -= chartTip.offsetWidth + 24;
+  chartTip.style.left = x + "px"; chartTip.style.top = "8px";
+});
+chart.addEventListener("mouseleave", () => { chartHover = null; chartTip.style.display = "none"; drawChart(); });
+
+// =====================================================================
+// UI wiring
+// =====================================================================
+function setMsg(text, kind = "") { const m = document.getElementById("msg"); m.textContent = text; m.className = kind; }
+function setButtons(training) {
+  document.getElementById("btnStop").disabled = !training;
+  document.getElementById("btnLive").disabled = training;
+}
+function updateStats() {
+  document.getElementById("sEp").textContent = log.length ? `${log.length} / ${P.episodes}` : "0";
+  document.getElementById("sEps").textContent = run ? run.eps.toFixed(3) : "–";
+  document.getElementById("sSteps").textContent = log.length ? log[log.length - 1].steps : "–";
+  let p = "–";
+  if (pathCells.length) p = same(pathCells[pathCells.length - 1], goal) ? `${pathCells.length - 1} / ${shortest}` : `no route / ${shortest}`;
+  else if (shortest !== null) p = `– / ${shortest}`;
+  document.getElementById("sPath").textContent = p;
+}
+
+document.getElementById("btnLive").onclick = startLive;
+document.getElementById("btnInstant").onclick = trainInstantly;
+document.getElementById("btnStop").onclick = () => { stopTraining(); draw(); updateStats(); };
+document.getElementById("btnResetQ").onclick = () => mazeChanged("Learning reset. Every Q value is back to 0.");
+document.getElementById("btnCompare").onclick = compare;
+document.getElementById("btnRandom").onclick = () => { readParams(); randomMaze(); mazeChanged(); };
+document.getElementById("btnClear").onclick = () => { walls.fill(0); mazeChanged(); };
+document.querySelectorAll("#tools button").forEach(b => b.onclick = () => {
+  tool = b.dataset.tool;
+  document.querySelectorAll("#tools button").forEach(x => x.classList.toggle("on", x === b));
+});
+["showValues", "showNumbers", "showArrows"].forEach(id => document.getElementById(id).onchange = draw);
+document.getElementById("speed").onchange = () => draw();
+
+FIELDS.forEach(id => document.getElementById(id).addEventListener("change", () => {
+  const before = { rows: R, cols: C };
+  readParams();
+  if (P.rows !== before.rows || P.cols !== before.cols) resize(P.rows, P.cols);
+  else { if (!(run && run.active)) drawChart(); updateStats(); }
+}));
+document.getElementById("resetDefaults").onclick = () => {
+  FIELDS.forEach(id => document.getElementById(id).value = DEFAULTS[id]);
+  document.getElementById("speed").value = "5";
+  readParams();
+  if (P.rows !== R || P.cols !== C) resize(P.rows, P.cols); else { drawChart(); updateStats(); }
+};
+
+document.addEventListener("keydown", e => {
+  if (e.target.matches("input, select, textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key.toLowerCase();
+  const flip = id => { const el = document.getElementById(id); el.checked = !el.checked; draw(); };
+  if (k === "l") startLive();
+  else if (k === "t") trainInstantly();
+  else if (k === "c") compare();
+  else if (k === "v") flip("showValues");
+  else if (k === "n") flip("showNumbers");
+  else if (k === "a") flip("showArrows");
+  else if (k === "escape") { stopTraining(); draw(); updateStats(); }
+});
+window.addEventListener("resize", () => { layout(); draw(); drawChart(); });
+
+// start with a ready-made maze so a visitor can press Train straight away
+randomMaze(seededRandom(7));
+mazeChanged("Press ▶ Train (live) to watch the agent learn, or draw your own maze first.");
+</script>
+</body>
+</html>
