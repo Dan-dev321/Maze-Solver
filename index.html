@@ -8,7 +8,7 @@
   :root {
     --page: #f9f9f9; --panel: #ffffff; --ink: #191919; --muted: #666666;
     --rule: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
-    --accent: #257de0; --start: rgb(27,138,122); --goal: rgb(217,138,28);
+    --accent: #1b8a3c; --start: rgb(27,138,122); --goal: rgb(217,138,28);
     --wall: rgb(30,40,50); --path: rgb(220,60,60);
   }
   * { box-sizing: border-box; }
@@ -17,9 +17,9 @@
   header { padding: 20px 24px 8px; }
   header h1 { margin: 0; font-size: 22px; }
   header p { margin: 4px 0 0; color: var(--muted); max-width: 900px; }
-  main { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 16px; padding: 16px 24px 24px; align-items: start; }
+  main { display: grid; grid-template-columns: 400px minmax(0, 1fr); gap: 16px; padding: 16px 24px 24px; align-items: start; }
   @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
-  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 0; padding: 16px; }
   .panel + .panel { margin-top: 16px; }
   h2 { font-size: 15px; margin: 0 0 10px; }
   h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 16px 0 6px; }
@@ -80,6 +80,7 @@
 <header>
   <h1>Maze Solver: a Q-learning lab</h1>
   <p>An agent learns to get from the start (green) to the goal (orange) by trial and error. It doesn't know the maze. It only keeps a table of how good each move from each square seems, and improves it after every step. Draw your own maze, change the settings, and watch it learn.</p>
+  <p>Built by me to learn Q-learning</p>
 </header>
 
 <main>
