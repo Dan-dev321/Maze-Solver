@@ -94,6 +94,7 @@
       <div class="field"><label for="density">Wall density (%)</label><input id="density" type="number" min="0" max="45" step="1" value="25"><small>Used by the "Random maze" button.</small></div>
 
       <h3>Learning</h3>
+      <div class="field"><label for="method">Method</label><select id="method"></select><small>The learning technique. Each one is its own Python file.</small></div>
       <div class="field"><label for="alpha">Alpha α</label><input id="alpha" type="number" min="0.01" max="1" step="0.01" value="0.1"><small>Learning rate: how far each update moves an estimate towards its target.</small></div>
       <div class="field"><label for="gamma">Gamma γ</label><input id="gamma" type="number" min="0" max="0.999" step="0.01" value="0.9"><small>Discount: how much future reward counts. A reward k steps away is worth γᵏ.</small></div>
 
@@ -119,7 +120,7 @@
           <option value="100">100 / frame</option>
         </select><small>Episodes per screen refresh. "Watch steps" animates every move. Can be changed while training runs.</small></div>
       <div class="row" style="margin-top:12px">
-        <button id="resetDefaults">Reset settings to defaults</button>
+        <button id="resetDefaults" disabled>Reset settings to defaults</button>
       </div>
     </div>
   </aside>
@@ -129,10 +130,10 @@
     <div class="panel">
       <div class="toolbar">
         <div class="row">
-          <button class="primary" id="btnLive" title="Shortcut: L">▶ Train (live)</button>
-          <button id="btnInstant" title="Shortcut: T">Train instantly</button>
+          <button class="primary" id="btnLive" title="Shortcut: L" disabled>▶ Train (live)</button>
+          <button id="btnInstant" title="Shortcut: T" disabled>Train instantly</button>
           <button id="btnStop" disabled>Stop</button>
-          <button id="btnResetQ" title="Forget everything learned">Reset learning</button>
+          <button id="btnResetQ" title="Forget everything learned" disabled>Reset learning</button>
         </div>
         <div class="row">
           <span style="color:var(--muted);font-size:12px">Click tool:</span>
@@ -141,8 +142,8 @@
             <button data-tool="start">Start</button>
             <button data-tool="goal">Goal</button>
           </div>
-          <button id="btnRandom">Random maze</button>
-          <button id="btnClear">Clear walls</button>
+          <button id="btnRandom" disabled>Random maze</button>
+          <button id="btnClear" disabled>Clear walls</button>
         </div>
       </div>
 
@@ -160,7 +161,7 @@
         <label><input type="checkbox" id="showNumbers" checked> Numbers <kbd>N</kbd></label>
         <label><input type="checkbox" id="showArrows"> Best-move arrows <kbd>A</kbd></label>
       </div>
-      <p id="msg"></p>
+      <p id="msg">Loading Python in your browser… this takes a few seconds the first time.</p>
 
       <div class="stats">
         <div class="stat"><div class="k">Episode</div><div class="v" id="sEp">0</div></div>
@@ -177,7 +178,7 @@
     <div class="panel">
       <h2>Experiment: does exploration matter?</h2>
       <p style="margin:0 0 8px;color:var(--muted)">Trains from scratch 20 times with ε starting at 1.0 (explores), then 20 times with ε = 0 (never explores), using your other settings. It then checks whether the learned route reaches the goal. The result might surprise you; section 3 of the reference below explains it.</p>
-      <button id="btnCompare" title="Shortcut: C">Run comparison</button>
+      <button id="btnCompare" title="Shortcut: C" disabled>Run comparison</button>
       <div id="compareOut"></div>
     </div>
 
@@ -289,538 +290,813 @@ ACTIONS = [(-1, 0), (1, 0), (0, -1), (0, 1)]           # 0 up, 1 down, 2 left, 3
   </section>
 </main>
 
-<script>
-// =====================================================================
-// Settings
-// =====================================================================
-const FIELDS = ["rows","cols","density","alpha","gamma","epsStart","epsDecay","epsMin","rGoal","rStep","rWall","episodes","maxSteps"];
-const DEFAULTS = {};
-FIELDS.forEach(id => DEFAULTS[id] = document.getElementById(id).value);
-const P = {};
-function readParams() {
-  FIELDS.forEach(id => {
-    const el = document.getElementById(id);
-    let v = parseFloat(el.value);
-    if (!isFinite(v)) v = parseFloat(DEFAULTS[id]);
-    const lo = el.min !== "" ? parseFloat(el.min) : -Infinity, hi = el.max !== "" ? parseFloat(el.max) : Infinity;
-    P[id] = Math.min(hi, Math.max(lo, v));
-  });
-  P.rows = Math.round(P.rows); P.cols = Math.round(P.cols);
-  P.episodes = Math.round(P.episodes); P.maxSteps = Math.round(P.maxSteps);
-}
-readParams();
+<!-- PyScript: loads a Python interpreter (Pyodide) into the browser and runs <script type="py"> blocks -->
+<script type="module" src="https://cdn.jsdelivr.net/npm/@pyscript/core@0.7.31/dist/core.js"></script>
 
-// =====================================================================
-// Maze state
-// =====================================================================
-const ACTIONS = [[-1, 0], [1, 0], [0, -1], [0, 1]];   // 0 up, 1 down, 2 left, 3 right
-const ACTION_NAMES = ["up", "down", "left", "right"];
-let R = P.rows, C = P.cols;
-let walls = new Uint8Array(R * C);
-let start = [0, 0], goal = [R - 1, C - 1];
-let Q = new Float64Array(R * C * 4);
-let pathCells = [];
-let shortest = null;         // BFS length of the true shortest route
-let run = null;              // live-training state
-let log = [];                // [{steps, reached}] per episode, for the chart
-const idx = (r, c) => r * C + c;
-const same = (a, b) => a && b && a[0] === b[0] && a[1] === b[1];
-
-function resetQ() { Q = new Float64Array(R * C * 4); }
-
-// =====================================================================
-// Environment and agent (same logic as maze_builder.py)
-// =====================================================================
-function step(r, c, a) {
-  const nr = r + ACTIONS[a][0], nc = c + ACTIONS[a][1];
-  if (nr < 0 || nr >= R || nc < 0 || nc >= C || walls[idx(nr, nc)] === 1) return [r, c, P.rWall, false];
-  if (nr === goal[0] && nc === goal[1]) return [nr, nc, P.rGoal, true];
-  return [nr, nc, P.rStep, false];
-}
-
-function chooseAction(r, c, eps) {
-  if (Math.random() < eps) return Math.floor(Math.random() * 4);   // explore
-  const b = idx(r, c) * 4;
-  let best = -Infinity, bestActions = [];
-  for (let a = 0; a < 4; a++) {
-    const v = Q[b + a];
-    if (v > best) { best = v; bestActions = [a]; }
-    else if (v === best) bestActions.push(a);
+<!--
+  config "files": PyScript downloads each .py file next to this page and puts it
+  where Python's `import` can find it. To add a learning technique, add its file here.
+-->
+<script type="py" config='{
+  "files": {
+    "./maze_builder.py": "",
+    "./q_learning.py": ""
   }
-  return bestActions[Math.floor(Math.random() * bestActions.length)];  // exploit
-}
+}'>
+# =====================================================================
+# The web page's Python. The maze and the training loop come from
+# maze_builder.py, and each learning technique from its own file.
+# This block only connects them to the page: reading settings,
+# reacting to clicks, and drawing.
+# =====================================================================
+import math
 
-function update(r, c, a, reward, nr, nc, done) {
-  const nb = idx(nr, nc) * 4;
-  const bestNext = done ? 0 : Math.max(Q[nb], Q[nb + 1], Q[nb + 2], Q[nb + 3]);
-  const i = idx(r, c) * 4 + a;
-  Q[i] = Q[i] + P.alpha * (reward + P.gamma * bestNext - Q[i]);
-}
+from pyscript import document, window
+from pyscript.ffi import create_proxy, to_js
 
-function decay(eps) {
-  // as train() in maze_builder.py: an agent that starts at 0 stays at 0
-  return Math.max(eps === 0 ? 0 : P.epsMin, eps * P.epsDecay);
-}
+import maze_builder
+import q_learning
 
-function runEpisode(eps) {
-  let r = start[0], c = start[1], steps = 0, done = false;
-  for (let s = 0; s < P.maxSteps; s++) {
-    const a = chooseAction(r, c, eps);
-    const [nr, nc, reward, d] = step(r, c, a);
-    update(r, c, a, reward, nr, nc, d);
-    r = nr; c = nc; steps++;
-    if (d) { done = true; break; }
-  }
-  return { steps, reached: done };
-}
+# Every learning technique the "Method" menu offers. To add one:
+# list its file in "files" above, import it, and add its Agent here.
+AGENTS = [
+    q_learning.Agent,
+]
 
-function bestPath() {
-  // follow the highest-valued move from the start, no randomness
-  let r = start[0], c = start[1];
-  const path = [[r, c]];
-  for (let s = 0; s < Math.max(100, R * C); s++) {
-    const [nr, nc, , done] = step(r, c, chooseAction(r, c, 0));
-    r = nr; c = nc; path.push([r, c]);
-    if (done) break;
-  }
-  return path;
-}
 
-function bfsShortest() {
-  if (!start || !goal) return null;
-  const dist = new Int32Array(R * C).fill(-1);
-  const queue = [start]; dist[idx(start[0], start[1])] = 0;
-  for (let q = 0; q < queue.length; q++) {
-    const [r, c] = queue[q];
-    if (r === goal[0] && c === goal[1]) return dist[idx(r, c)];
-    for (const [dr, dc] of ACTIONS) {
-      const nr = r + dr, nc = c + dc;
-      if (nr < 0 || nr >= R || nc < 0 || nc >= C || walls[idx(nr, nc)] || dist[idx(nr, nc)] >= 0) continue;
-      dist[idx(nr, nc)] = dist[idx(r, c)] + 1; queue.push([nr, nc]);
-    }
-  }
-  return null;
-}
+def el(element_id):
+    """Find the HTML element with this id (like document.getElementById in JS)."""
+    return document.getElementById(element_id)
 
-// =====================================================================
-// Maze editing
-// =====================================================================
-function seededRandom(seed) {
-  return () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
-}
-function randomMaze(rand = Math.random) {
-  for (let attempt = 0; attempt < 500; attempt++) {
-    for (let i = 0; i < R * C; i++) walls[i] = rand() < P.density / 100 ? 1 : 0;
-    walls[idx(start[0], start[1])] = 0; walls[idx(goal[0], goal[1])] = 0;
-    if (bfsShortest() !== null) return;
-  }
-  walls.fill(0);
-}
 
-function resize(rows, cols) {
-  const old = walls, oR = R, oC = C;
-  R = rows; C = cols;
-  walls = new Uint8Array(R * C);
-  for (let r = 0; r < Math.min(R, oR); r++)
-    for (let c = 0; c < Math.min(C, oC); c++) walls[idx(r, c)] = old[r * oC + c];
-  if (start[0] >= R || start[1] >= C) start = [0, 0];
-  if (goal[0] >= R || goal[1] >= C) goal = [R - 1, C - 1];
-  if (same(start, goal)) start = [0, 0], goal = [R - 1, C - 1];
-  walls[idx(start[0], start[1])] = 0; walls[idx(goal[0], goal[1])] = 0;
-  mazeChanged();
-}
+def on(target, event_name, handler):
+    """Run `handler(event)` whenever `event_name` happens on `target`.
+    create_proxy wraps the Python function so the browser can call it later."""
+    target.addEventListener(event_name, create_proxy(handler))
 
-function mazeChanged(text) {
-  // like clicking in maze_builder.py: editing the maze forgets what was learned
-  stopTraining();
-  resetQ(); pathCells = []; log = []; run = null;
-  document.getElementById("compareOut").innerHTML = "";
-  shortest = bfsShortest();
-  setMsg(text || (shortest === null ? "There's no route from start to goal. Remove some walls." : ""), shortest === null ? "bad" : "");
-  layout(); draw(); drawChart(); updateStats();
-}
 
-// =====================================================================
-// Training
-// =====================================================================
-function canTrain() {
-  if (shortest === null) { setMsg("There's no route from start to goal, so there's nothing to learn. Remove some walls first.", "bad"); return false; }
-  return true;
-}
+def js_round(x):
+    """Round like JavaScript's Math.round (halves go up). Python's round() sends halves to the even number."""
+    return math.floor(x + 0.5)
 
-function startLive() {
-  readParams();
-  if (!canTrain()) return;
-  stopTraining();
-  resetQ(); pathCells = []; log = [];
-  run = { ep: 0, eps: P.epsStart, r: start[0], c: start[1], steps: 0, active: true };
-  setButtons(true); setMsg("Training… the blue spreads out from the goal as values are learned.");
-  requestAnimationFrame(frame);
-}
 
-function liveStep() {
-  // one move of the current episode; returns true when the episode ends
-  const a = chooseAction(run.r, run.c, run.eps);
-  const [nr, nc, reward, done] = step(run.r, run.c, a);
-  update(run.r, run.c, a, reward, nr, nc, done);
-  run.r = nr; run.c = nc; run.steps++;
-  if (done || run.steps >= P.maxSteps) {
-    log.push({ steps: run.steps, reached: done });
-    run.ep++; run.eps = decay(run.eps);
-    run.r = start[0]; run.c = start[1]; run.steps = 0;
-    if (run.ep >= P.episodes) finishTraining();
-    return true;
-  }
-  return false;
-}
+# =====================================================================
+# Settings
+# =====================================================================
+FIELDS = ["rows", "cols", "density", "alpha", "gamma", "epsStart", "epsDecay", "epsMin",
+          "rGoal", "rStep", "rWall", "episodes", "maxSteps"]
+DEFAULTS = {f: el(f).value for f in FIELDS}   # the values written in the HTML
+P = {}                                         # the current, cleaned-up settings
+maze = None
+agent = None
 
-function frame() {
-  if (!run || !run.active) return;
-  readParams();
-  const speed = document.getElementById("speed").value;
-  if (speed === "watch") {
-    liveStep();
-  } else {
-    let n = parseInt(speed, 10);
-    while (n-- > 0 && run && run.active) { while (!liveStep()) {} }
-  }
-  draw(); drawChart(); updateStats();
-  if (run && run.active) requestAnimationFrame(frame);
-}
 
-function trainInstantly() {
-  readParams();
-  if (!canTrain()) return;
-  stopTraining();
-  resetQ(); pathCells = []; log = [];
-  let eps = P.epsStart;
-  for (let ep = 0; ep < P.episodes; ep++) { log.push(runEpisode(eps)); eps = decay(eps); }
-  run = { ep: P.episodes, eps, active: false };
-  finishTraining();
-}
+def to_number(text):
+    try:
+        v = float(text)
+    except ValueError:
+        return None
+    return v if math.isfinite(v) else None
 
-function finishTraining() {
-  if (run) run.active = false;
-  setButtons(false);
-  pathCells = bestPath();
-  const reached = same(pathCells[pathCells.length - 1], goal);
-  if (reached) {
-    const len = pathCells.length - 1;
-    setMsg(len === shortest ? `Solved: the learned route takes ${len} steps, which is the shortest possible.`
-                            : `Reached the goal in ${len} steps (the shortest possible is ${shortest}). Try more episodes or more exploration.`, "good");
-  } else {
-    setMsg("The learned route doesn't reach the goal. Try more episodes, a higher ε, or a different γ.", "bad");
-  }
-  draw(); drawChart(); updateStats();
-}
 
-function stopTraining() {
-  if (run && run.active) { run.active = false; pathCells = bestPath(); setMsg("Stopped. The red dots show the best route learned so far."); }
-  setButtons(false);
-}
+def read_params():
+    """Read every settings box, fall back to the default if it's blank, clamp it to the box's
+    min/max, then pass the rewards to the maze and alpha/gamma to the agent."""
+    for f in FIELDS:
+        box = el(f)
+        v = to_number(box.value)
+        if v is None:
+            v = float(DEFAULTS[f])
+        lo = float(box.min) if box.min != "" else -math.inf
+        hi = float(box.max) if box.max != "" else math.inf
+        P[f] = min(hi, max(lo, v))
+    for f in ("rows", "cols", "episodes", "maxSteps"):
+        P[f] = js_round(P[f])
+    if maze is not None:
+        maze.reward_goal, maze.reward_step, maze.reward_wall = P["rGoal"], P["rStep"], P["rWall"]
+    if agent is not None:
+        agent.alpha, agent.gamma = P["alpha"], P["gamma"]
 
-function compare() {
-  readParams();
-  if (!canTrain()) return;
-  stopTraining();
-  const out = document.getElementById("compareOut");
-  out.textContent = "Running 40 trainings…";
-  setTimeout(() => {
-    const rows = [];
-    for (const eps0 of [1.0, 0.0]) {
-      const lengths = [];
-      for (let k = 0; k < 20; k++) {
-        resetQ();
-        let eps = eps0;
-        for (let ep = 0; ep < P.episodes; ep++) { runEpisode(eps); eps = decay(eps); }
-        const p = bestPath();
-        lengths.push(same(p[p.length - 1], goal) ? p.length - 1 : null);
-      }
-      const found = lengths.filter(l => l !== null);
-      rows.push(`<tr><td>ε starts at ${eps0.toFixed(1)}</td><td>${found.length} / 20</td><td>${found.length ? Math.min(...found) : "–"}</td><td>${found.length ? (found.reduce((s, x) => s + x, 0) / found.length).toFixed(1) : "–"}</td></tr>`);
-    }
-    out.innerHTML = `<table><tr><th>Agent</th><th>Solved</th><th>Shortest route</th><th>Average route</th></tr>${rows.join("")}</table>
-      <p style="color:var(--muted);margin:6px 0 0">Shortest possible route: ${shortest} steps.</p>`;
-    resetQ(); pathCells = []; log = [];
-    draw(); drawChart(); updateStats();
-  }, 30);
-}
 
-// =====================================================================
-// Drawing the maze
-// =====================================================================
-const maze = document.getElementById("maze"), mctx = maze.getContext("2d");
-let CELL = 40;
-const COL = { bg: [200,200,200], start: [27,138,122], goal: [217,138,28], wall: [30,40,50], empty: [250,250,245], high: [70,130,210], path: [220,60,60] };
-const rgb = a => `rgb(${a[0]},${a[1]},${a[2]})`;
-const blend = (a, b, t) => a.map((x, i) => Math.round(x + (b[i] - x) * t));
-const maxQ = i => Math.max(Q[i*4], Q[i*4+1], Q[i*4+2], Q[i*4+3]);
-const anyQ = i => Q[i*4] || Q[i*4+1] || Q[i*4+2] || Q[i*4+3];
+read_params()
 
-function layout() {
-  const avail = Math.min(document.getElementById("mazeWrap").parentElement.clientWidth - 34, 760);
-  CELL = Math.max(14, Math.min(48, Math.floor(avail / C)));
-  const dpr = window.devicePixelRatio || 1;
-  maze.style.width = C * CELL + "px"; maze.style.height = R * CELL + "px";
-  maze.width = C * CELL * dpr; maze.height = R * CELL * dpr;
-  mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-}
+# =====================================================================
+# The maze and the agent (made from the imported files)
+# =====================================================================
+maze = maze_builder.Maze(P["rows"], P["cols"], start=(0, 0), goal=(P["rows"] - 1, P["cols"] - 1))
+method = el("method")
+for i, agent_class in enumerate(AGENTS):          # fill the "Method" menu
+    option = document.createElement("option")
+    option.value = str(i)
+    option.textContent = agent_class.name
+    method.appendChild(option)
 
-function draw() {
-  const showValues = document.getElementById("showValues").checked;
-  const showNumbers = document.getElementById("showNumbers").checked && CELL >= 26;
-  const showArrows = document.getElementById("showArrows").checked;
 
-  // range of values seen, to scale the colours
-  let lo = Infinity, hi = -Infinity;
-  for (let i = 0; i < R * C; i++) if (!walls[i] && anyQ(i)) { const v = maxQ(i); lo = Math.min(lo, v); hi = Math.max(hi, v); }
-  if (lo === Infinity) { lo = 0; hi = 1; }
-  if (hi === lo) hi = lo + 1;
+def make_agent():
+    return AGENTS[int(method.value)](maze, P["alpha"], P["gamma"])
 
-  mctx.fillStyle = rgb(COL.bg); mctx.fillRect(0, 0, C * CELL, R * CELL);
-  mctx.textAlign = "center"; mctx.textBaseline = "middle";
-  mctx.font = `${Math.max(9, Math.round(CELL * 0.27))}px system-ui, sans-serif`;
-  for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) {
-    const i = idx(r, c);
-    let color;
-    if (same([r, c], start)) color = COL.start;
-    else if (same([r, c], goal)) color = COL.goal;
-    else if (walls[i]) color = COL.wall;
-    else if (showValues && anyQ(i)) color = blend(COL.empty, COL.high, (maxQ(i) - lo) / (hi - lo));
-    else color = COL.empty;
-    mctx.fillStyle = rgb(color);
-    mctx.fillRect(c * CELL + 1, r * CELL + 1, CELL - 2, CELL - 2);
 
-    const cx = c * CELL + CELL / 2, cy = r * CELL + CELL / 2;
-    if (showArrows && !walls[i] && !same([r, c], goal) && anyQ(i)) {
-      let a = 0; for (let k = 1; k < 4; k++) if (Q[i*4+k] > Q[i*4+a]) a = k;
-      const [dr, dc] = ACTIONS[a], L = CELL * 0.32;
-      const ox = showNumbers ? dc * CELL * 0.08 : 0, oy = showNumbers ? dr * CELL * 0.08 : 0;
-      const x1 = cx - dc * L * 0.3 + ox, y1 = cy - dr * L * 0.3 + oy, x2 = cx + dc * L + ox, y2 = cy + dr * L + oy;
-      mctx.strokeStyle = "rgba(30,40,50,0.55)"; mctx.fillStyle = "rgba(30,40,50,0.55)"; mctx.lineWidth = 1.5;
-      mctx.beginPath(); mctx.moveTo(x1, y1); mctx.lineTo(x2, y2); mctx.stroke();
-      const h = CELL * 0.11;
-      mctx.beginPath(); mctx.moveTo(x2, y2);
-      mctx.lineTo(x2 - dc * h - dr * h * 0.8, y2 - dr * h - dc * h * 0.8);
-      mctx.lineTo(x2 - dc * h + dr * h * 0.8, y2 - dr * h + dc * h * 0.8);
-      mctx.closePath(); mctx.fill();
-    }
-    if (showNumbers && !walls[i] && !same([r, c], goal) && anyQ(i)) {
-      const v = maxQ(i);
-      let label = Math.abs(v) >= 10 ? v.toFixed(0) : v.toFixed(1);
-      if (label === "-0.0" || label === "-0") label = label.slice(1);
-      const dark = (color[0] + color[1] + color[2]) / 3 < 140;
-      mctx.fillStyle = dark ? "#fff" : rgb(COL.wall);
-      mctx.fillText(label, cx, cy + (showArrows ? -CELL * 0.18 : 0));
-    }
-  }
+agent = make_agent()
+read_params()
 
-  for (const [r, c] of pathCells) {
-    const off = showNumbers && !same([r, c], goal) ? CELL * 0.3 : 0;
-    mctx.fillStyle = rgb(COL.path);
-    mctx.beginPath(); mctx.arc(c * CELL + CELL / 2, r * CELL + CELL / 2 + off, Math.max(3, CELL * (off ? 0.08 : 0.12)), 0, 2 * Math.PI); mctx.fill();
-  }
-  if (run && run.active && document.getElementById("speed").value === "watch") {
-    mctx.strokeStyle = rgb(COL.path); mctx.lineWidth = 3;
-    mctx.beginPath(); mctx.arc(run.c * CELL + CELL / 2, run.r * CELL + CELL / 2, CELL * 0.3, 0, 2 * Math.PI); mctx.stroke();
-  }
-  if (hover) {
-    mctx.strokeStyle = rgb(COL.path); mctx.lineWidth = 2;
-    mctx.strokeRect(hover[1] * CELL + 1, hover[0] * CELL + 1, CELL - 2, CELL - 2);
-  }
-}
+path_cells = []
+shortest = None                # BFS length of the true shortest route
+run = None                     # live-training state (a dict), or None
+log = []                       # [{"steps": .., "reached": ..}] per episode, for the chart
 
-// =====================================================================
-// Mouse: drawing walls, placing start/goal, hover tooltip
-// =====================================================================
-let tool = "wall", painting = null, hover = null;
-const tip = document.getElementById("tip");
-function cellAt(e) {
-  const rect = maze.getBoundingClientRect();
-  const c = Math.floor((e.clientX - rect.left) / CELL), r = Math.floor((e.clientY - rect.top) / CELL);
-  return r >= 0 && r < R && c >= 0 && c < C ? [r, c] : null;
-}
-function applyTool(cell, first) {
-  const [r, c] = cell;
-  if (tool === "wall") {
-    if (same(cell, start) || same(cell, goal)) return false;
-    if (first) painting = walls[idx(r, c)] ? 0 : 1;
-    if (walls[idx(r, c)] === painting) return false;
-    walls[idx(r, c)] = painting; return true;
-  }
-  if (tool === "start" && !same(cell, goal) && !same(cell, start)) { start = cell; walls[idx(r, c)] = 0; return true; }
-  if (tool === "goal" && !same(cell, start) && !same(cell, goal)) { goal = cell; walls[idx(r, c)] = 0; return true; }
-  return false;
-}
-maze.addEventListener("pointerdown", e => {
-  const cell = cellAt(e); if (!cell) return;
-  maze.setPointerCapture(e.pointerId);
-  if (applyTool(cell, true)) mazeChanged();
-  if (tool !== "wall") painting = null;
-  showTip(e, cell);
-});
-maze.addEventListener("pointermove", e => {
-  const cell = cellAt(e);
-  if (painting !== null && cell && tool === "wall" && applyTool(cell, false)) mazeChanged();
-  hover = cell; showTip(e, cell);
-  if (!(run && run.active)) draw();
-});
-maze.addEventListener("pointerup", () => { painting = null; });
-maze.addEventListener("pointerleave", () => { hover = null; tip.style.display = "none"; if (!(run && run.active)) draw(); });
 
-function showTip(e, cell) {
-  if (!cell) { tip.style.display = "none"; return; }
-  const [r, c] = cell, i = idx(r, c);
-  let html = `<div>Square (${r}, ${c})${same(cell, start) ? " · start" : ""}${same(cell, goal) ? " · goal" : ""}</div>`;
-  if (walls[i]) html += "<div>Wall</div>";
-  else if (same(cell, goal)) html += "<div>Episode ends here</div>";
-  else {
-    let best = 0; for (let k = 1; k < 4; k++) if (Q[i*4+k] > Q[i*4+best]) best = k;
-    const tied = !anyQ(i);
-    for (let k = 0; k < 4; k++) {
-      const line = `Q ${ACTION_NAMES[k].padEnd(5, " ")} ${Q[i*4+k].toFixed(2)}`;
-      html += `<div style="font-family:ui-monospace,monospace">${!tied && k === best ? "<b>" + line + "  ← best</b>" : line}</div>`;
-    }
-  }
-  tip.innerHTML = html; tip.style.display = "block";
-  const wrap = document.getElementById("mazeWrap").getBoundingClientRect();
-  let x = e.clientX - wrap.left + 14, y = e.clientY - wrap.top + 14;
-  if (x + tip.offsetWidth > wrap.width) x = e.clientX - wrap.left - tip.offsetWidth - 14;
-  if (y + tip.offsetHeight > wrap.height) y = e.clientY - wrap.top - tip.offsetHeight - 14;
-  tip.style.left = x + "px"; tip.style.top = y + "px";
-}
+def same(a, b):
+    return a is not None and b is not None and a == b
 
-// =====================================================================
-// Chart: steps per episode
-// =====================================================================
-const chart = document.getElementById("chart"), cctx = chart.getContext("2d");
-const chartTip = document.getElementById("chartTip");
-const PAD = { l: 44, r: 12, t: 8, b: 28 };
-let chartHover = null;
-function movingAvg(i) { let s = 0, n = 0; for (let k = Math.max(0, i - 19); k <= i; k++) { s += log[k].steps; n++; } return s / n; }
-function chartGeom() {
-  const w = chart.clientWidth, h = chart.clientHeight;
-  const X = e => PAD.l + (w - PAD.l - PAD.r) * (P.episodes <= 1 ? 0 : e / (P.episodes - 1));
-  const Y = s => PAD.t + (h - PAD.t - PAD.b) * (1 - s / P.maxSteps);
-  return { w, h, X, Y };
-}
-function drawChart() {
-  const dpr = window.devicePixelRatio || 1;
-  const { w, h, X, Y } = chartGeom();
-  chart.width = w * dpr; chart.height = h * dpr; cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  cctx.clearRect(0, 0, w, h);
-  cctx.font = "11px system-ui, sans-serif"; cctx.fillStyle = "#666"; cctx.strokeStyle = "#e7e7e7"; cctx.lineWidth = 1;
-  // y gridlines
-  cctx.textAlign = "right"; cctx.textBaseline = "middle";
-  for (let k = 0; k <= 4; k++) {
-    const s = Math.round(P.maxSteps * k / 4), y = Y(s);
-    cctx.beginPath(); cctx.moveTo(PAD.l, y); cctx.lineTo(w - PAD.r, y); cctx.stroke();
-    cctx.fillText(s, PAD.l - 6, y);
-  }
-  // x labels
-  cctx.textAlign = "center"; cctx.textBaseline = "top";
-  for (let k = 0; k <= 4; k++) { const e = Math.round((P.episodes - 1) * k / 4); cctx.fillText(e + 1, X(e), h - PAD.b + 8); }
-  cctx.strokeStyle = "#c2c2c2"; cctx.beginPath(); cctx.moveTo(PAD.l, Y(0)); cctx.lineTo(w - PAD.r, Y(0)); cctx.stroke();
-  // shortest possible
-  if (shortest !== null && shortest <= P.maxSteps) {
-    cctx.strokeStyle = "#666"; cctx.setLineDash([4, 4]);
-    cctx.beginPath(); cctx.moveTo(PAD.l, Y(shortest)); cctx.lineTo(w - PAD.r, Y(shortest)); cctx.stroke(); cctx.setLineDash([]);
-  }
-  if (!log.length) {
-    cctx.fillStyle = "#666"; cctx.textAlign = "center"; cctx.textBaseline = "middle";
-    cctx.fillText("Train the agent to see how many steps each episode takes.", (PAD.l + w) / 2, (PAD.t + h - PAD.b) / 2);
-    return;
-  }
-  cctx.lineJoin = "round";
-  cctx.strokeStyle = "rgba(37,125,224,0.35)"; cctx.lineWidth = 1;
-  cctx.beginPath(); log.forEach((d, i) => i ? cctx.lineTo(X(i), Y(d.steps)) : cctx.moveTo(X(i), Y(d.steps))); cctx.stroke();
-  cctx.strokeStyle = "#257de0"; cctx.lineWidth = 2;
-  cctx.beginPath(); log.forEach((d, i) => i ? cctx.lineTo(X(i), Y(movingAvg(i))) : cctx.moveTo(X(i), Y(movingAvg(i)))); cctx.stroke();
-  if (chartHover !== null && chartHover < log.length) {
-    const x = X(chartHover);
-    cctx.strokeStyle = "#c2c2c2"; cctx.lineWidth = 1;
-    cctx.beginPath(); cctx.moveTo(x, PAD.t); cctx.lineTo(x, Y(0)); cctx.stroke();
-    cctx.fillStyle = "#257de0"; cctx.strokeStyle = "#fff"; cctx.lineWidth = 2;
-    cctx.beginPath(); cctx.arc(x, Y(movingAvg(chartHover)), 4, 0, 2 * Math.PI); cctx.fill(); cctx.stroke();
-  }
-}
-chart.addEventListener("mousemove", e => {
-  if (!log.length) return;
-  const rect = chart.getBoundingClientRect(), { w } = chartGeom();
-  const frac = (e.clientX - rect.left - PAD.l) / (w - PAD.l - PAD.r);
-  const i = Math.round(frac * (P.episodes - 1));
-  if (i < 0 || i >= log.length) { chartHover = null; chartTip.style.display = "none"; drawChart(); return; }
-  chartHover = i; drawChart();
-  const d = log[i];
-  chartTip.innerHTML = `Episode ${i + 1}: ${d.steps} steps${d.reached ? "" : " (gave up)"}<br>20-episode average: ${movingAvg(i).toFixed(1)}`;
-  chartTip.style.display = "block";
-  let x = e.clientX - rect.left + 12; if (x + chartTip.offsetWidth > rect.width) x -= chartTip.offsetWidth + 24;
-  chartTip.style.left = x + "px"; chartTip.style.top = "8px";
-});
-chart.addEventListener("mouseleave", () => { chartHover = null; chartTip.style.display = "none"; drawChart(); });
 
-// =====================================================================
-// UI wiring
-// =====================================================================
-function setMsg(text, kind = "") { const m = document.getElementById("msg"); m.textContent = text; m.className = kind; }
-function setButtons(training) {
-  document.getElementById("btnStop").disabled = !training;
-  document.getElementById("btnLive").disabled = training;
-}
-function updateStats() {
-  document.getElementById("sEp").textContent = log.length ? `${log.length} / ${P.episodes}` : "0";
-  document.getElementById("sEps").textContent = run ? run.eps.toFixed(3) : "–";
-  document.getElementById("sSteps").textContent = log.length ? log[log.length - 1].steps : "–";
-  let p = "–";
-  if (pathCells.length) p = same(pathCells[pathCells.length - 1], goal) ? `${pathCells.length - 1} / ${shortest}` : `no route / ${shortest}`;
-  else if (shortest !== null) p = `– / ${shortest}`;
-  document.getElementById("sPath").textContent = p;
-}
+def is_training():
+    return run is not None and run["active"]
 
-document.getElementById("btnLive").onclick = startLive;
-document.getElementById("btnInstant").onclick = trainInstantly;
-document.getElementById("btnStop").onclick = () => { stopTraining(); draw(); updateStats(); };
-document.getElementById("btnResetQ").onclick = () => mazeChanged("Learning reset. Every Q value is back to 0.");
-document.getElementById("btnCompare").onclick = compare;
-document.getElementById("btnRandom").onclick = () => { readParams(); randomMaze(); mazeChanged(); };
-document.getElementById("btnClear").onclick = () => { walls.fill(0); mazeChanged(); };
-document.querySelectorAll("#tools button").forEach(b => b.onclick = () => {
-  tool = b.dataset.tool;
-  document.querySelectorAll("#tools button").forEach(x => x.classList.toggle("on", x === b));
-});
-["showValues", "showNumbers", "showArrows"].forEach(id => document.getElementById(id).onchange = draw);
-document.getElementById("speed").onchange = () => draw();
 
-FIELDS.forEach(id => document.getElementById(id).addEventListener("change", () => {
-  const before = { rows: R, cols: C };
-  readParams();
-  if (P.rows !== before.rows || P.cols !== before.cols) resize(P.rows, P.cols);
-  else { if (!(run && run.active)) drawChart(); updateStats(); }
-}));
-document.getElementById("resetDefaults").onclick = () => {
-  FIELDS.forEach(id => document.getElementById(id).value = DEFAULTS[id]);
-  document.getElementById("speed").value = "5";
-  readParams();
-  if (P.rows !== R || P.cols !== C) resize(P.rows, P.cols); else { drawChart(); updateStats(); }
-};
+def seeded_random(seed):
+    """A tiny random-number generator that always gives the same sequence for the same seed."""
+    def rand():
+        nonlocal seed
+        seed = (seed * 1664525 + 1013904223) % 4294967296
+        return seed / 4294967296
+    return rand
 
-document.addEventListener("keydown", e => {
-  if (e.target.matches("input, select, textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
-  const k = e.key.toLowerCase();
-  const flip = id => { const el = document.getElementById(id); el.checked = !el.checked; draw(); };
-  if (k === "l") startLive();
-  else if (k === "t") trainInstantly();
-  else if (k === "c") compare();
-  else if (k === "v") flip("showValues");
-  else if (k === "n") flip("showNumbers");
-  else if (k === "a") flip("showArrows");
-  else if (k === "escape") { stopTraining(); draw(); updateStats(); }
-});
-window.addEventListener("resize", () => { layout(); draw(); drawChart(); });
 
-// start with a ready-made maze so a visitor can press Train straight away
-randomMaze(seededRandom(7));
-mazeChanged("Press ▶ Train (live) to watch the agent learn, or draw your own maze first.");
+def maze_changed(text=None):
+    """Like clicking in maze_builder.py: editing the maze forgets what was learned."""
+    global path_cells, log, run, shortest
+    stop_training()
+    agent.reset()
+    path_cells, log, run = [], [], None
+    el("compareOut").innerHTML = ""
+    shortest = maze.shortest_path_length()
+    if not text:
+        text = "There's no route from start to goal. Remove some walls." if shortest is None else ""
+    set_msg(text, "bad" if shortest is None else "")
+    layout()
+    draw()
+    draw_chart()
+    update_stats()
+
+
+# =====================================================================
+# Training (the loops themselves live in maze_builder.py)
+# =====================================================================
+def can_train():
+    if shortest is None:
+        set_msg("There's no route from start to goal, so there's nothing to learn. Remove some walls first.", "bad")
+        return False
+    return True
+
+
+def start_live():
+    global path_cells, log, run
+    read_params()
+    if not can_train():
+        return
+    stop_training()
+    agent.reset()
+    path_cells, log = [], []
+    run = {"ep": 0, "eps": P["epsStart"], "state": maze.start, "steps": 0, "active": True}
+    set_buttons(True)
+    set_msg("Training… the blue spreads out from the goal as values are learned.")
+    window.requestAnimationFrame(frame_proxy)
+
+
+def live_step():
+    """One move of the current episode; returns True when the episode ends."""
+    run["state"], done = maze_builder.take_step(maze, agent, run["state"], run["eps"])
+    run["steps"] += 1
+    if done or run["steps"] >= P["maxSteps"]:
+        log.append({"steps": run["steps"], "reached": done})
+        run["ep"] += 1
+        run["eps"] = maze_builder.decay(run["eps"], P["epsDecay"], P["epsMin"])
+        run["state"], run["steps"] = maze.start, 0
+        if run["ep"] >= P["episodes"]:
+            finish_training()
+        return True
+    return False
+
+
+def frame(*_):
+    """Called by the browser before each screen refresh while live training runs."""
+    if not is_training():
+        return
+    read_params()
+    speed = el("speed").value
+    if speed == "watch":
+        live_step()
+    else:
+        for _ in range(int(speed)):
+            if not is_training():
+                break
+            while not live_step():
+                pass
+    draw()
+    draw_chart()
+    update_stats()
+    if is_training():
+        window.requestAnimationFrame(frame_proxy)
+
+
+frame_proxy = create_proxy(frame)   # made once and reused for every frame
+
+
+def train_instantly():
+    global path_cells, log, run
+    read_params()
+    if not can_train():
+        return
+    stop_training()
+    path_cells = []
+    results, eps = maze_builder.train(maze, agent, P["episodes"], P["maxSteps"],
+                                      P["epsStart"], P["epsDecay"], P["epsMin"])
+    log = [{"steps": steps, "reached": reached} for steps, reached in results]
+    run = {"ep": P["episodes"], "eps": eps, "active": False}
+    finish_training()
+
+
+def finish_training():
+    global path_cells
+    if run is not None:
+        run["active"] = False
+    set_buttons(False)
+    path_cells = maze_builder.best_path(maze, agent)
+    if same(path_cells[-1], maze.goal):
+        length = len(path_cells) - 1
+        if length == shortest:
+            set_msg(f"Solved: the learned route takes {length} steps, which is the shortest possible.", "good")
+        else:
+            set_msg(f"Reached the goal in {length} steps (the shortest possible is {shortest}). "
+                    "Try more episodes or more exploration.", "good")
+    else:
+        set_msg("The learned route doesn't reach the goal. Try more episodes, a higher ε, or a different γ.", "bad")
+    draw()
+    draw_chart()
+    update_stats()
+
+
+def stop_training():
+    global path_cells
+    if is_training():
+        run["active"] = False
+        path_cells = maze_builder.best_path(maze, agent)
+        set_msg("Stopped. The red dots show the best route learned so far.")
+    set_buttons(False)
+
+
+def compare():
+    read_params()
+    if not can_train():
+        return
+    stop_training()
+    el("compareOut").textContent = "Running 40 trainings…"
+    # wait 30 ms so the browser can show that message before the heavy work starts
+    window.setTimeout(compare_proxy, 30)
+
+
+def run_comparison(*_):
+    global path_cells, log
+    results = maze_builder.compare(maze, agent, 20, P["episodes"], P["maxSteps"], P["epsDecay"], P["epsMin"])
+    rows = []
+    for eps0, lengths in results.items():
+        found = [x for x in lengths if x is not None]
+        best = min(found) if found else "–"
+        avg = f"{sum(found) / len(found):.1f}" if found else "–"
+        rows.append(f"<tr><td>ε starts at {eps0:.1f}</td><td>{len(found)} / {len(lengths)}</td><td>{best}</td><td>{avg}</td></tr>")
+    el("compareOut").innerHTML = (
+        "<table><tr><th>Agent</th><th>Solved</th><th>Shortest route</th><th>Average route</th></tr>"
+        + "".join(rows) + "</table>"
+        + f'<p style="color:var(--muted);margin:6px 0 0">Shortest possible route: {shortest} steps.</p>')
+    agent.reset()
+    path_cells, log = [], []
+    draw()
+    draw_chart()
+    update_stats()
+
+
+compare_proxy = create_proxy(run_comparison)
+
+
+# =====================================================================
+# Drawing the maze
+# =====================================================================
+canvas = el("maze")
+mctx = canvas.getContext("2d")        # the "pen" we draw on the canvas with
+CELL = 40                             # size of one square, in pixels
+COL = {"bg": (200, 200, 200), "start": (27, 138, 122), "goal": (217, 138, 28), "wall": (30, 40, 50),
+       "empty": (250, 250, 245), "high": (70, 130, 210), "path": (220, 60, 60)}
+
+
+def rgb(a):
+    return f"rgb({a[0]},{a[1]},{a[2]})"
+
+
+def blend(a, b, t):
+    return tuple(js_round(x + (y - x) * t) for x, y in zip(a, b))
+
+
+def layout():
+    global CELL
+    avail = min(el("mazeWrap").parentElement.clientWidth - 34, 760)
+    CELL = max(14, min(48, math.floor(avail / maze.cols)))
+    dpr = window.devicePixelRatio or 1
+    canvas.style.width = f"{maze.cols * CELL}px"
+    canvas.style.height = f"{maze.rows * CELL}px"
+    canvas.width = maze.cols * CELL * dpr
+    canvas.height = maze.rows * CELL * dpr
+    mctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+
+
+def draw():
+    show_values = el("showValues").checked
+    show_numbers = el("showNumbers").checked and CELL >= 26
+    show_arrows = el("showArrows").checked
+    R, C = maze.rows, maze.cols
+
+    # range of values seen, to scale the colours
+    lo, hi = math.inf, -math.inf
+    for r in range(R):
+        for c in range(C):
+            values = agent.values((r, c))
+            if not maze.walls[r][c] and any(values):
+                lo, hi = min(lo, max(values)), max(hi, max(values))
+    if lo == math.inf:
+        lo, hi = 0, 1
+    if hi == lo:
+        hi = lo + 1
+
+    mctx.fillStyle = rgb(COL["bg"])
+    mctx.fillRect(0, 0, C * CELL, R * CELL)
+    mctx.textAlign = "center"
+    mctx.textBaseline = "middle"
+    mctx.font = f"{max(9, js_round(CELL * 0.27))}px system-ui, sans-serif"
+    for r in range(R):
+        for c in range(C):
+            values = agent.values((r, c))
+            learned = any(values)
+            is_wall = maze.walls[r][c]
+            if same((r, c), maze.start):
+                color = COL["start"]
+            elif same((r, c), maze.goal):
+                color = COL["goal"]
+            elif is_wall:
+                color = COL["wall"]
+            elif show_values and learned:
+                color = blend(COL["empty"], COL["high"], (max(values) - lo) / (hi - lo))
+            else:
+                color = COL["empty"]
+            mctx.fillStyle = rgb(color)
+            mctx.fillRect(c * CELL + 1, r * CELL + 1, CELL - 2, CELL - 2)
+
+            cx, cy = c * CELL + CELL / 2, r * CELL + CELL / 2
+            if show_arrows and not is_wall and not same((r, c), maze.goal) and learned:
+                a = 0
+                for k in range(1, 4):
+                    if values[k] > values[a]:
+                        a = k
+                dr, dc = maze_builder.ACTIONS[a]
+                L = CELL * 0.32
+                ox = dc * CELL * 0.08 if show_numbers else 0
+                oy = dr * CELL * 0.08 if show_numbers else 0
+                x1, y1 = cx - dc * L * 0.3 + ox, cy - dr * L * 0.3 + oy
+                x2, y2 = cx + dc * L + ox, cy + dr * L + oy
+                mctx.strokeStyle = "rgba(30,40,50,0.55)"
+                mctx.fillStyle = "rgba(30,40,50,0.55)"
+                mctx.lineWidth = 1.5
+                mctx.beginPath(); mctx.moveTo(x1, y1); mctx.lineTo(x2, y2); mctx.stroke()
+                h = CELL * 0.11
+                mctx.beginPath(); mctx.moveTo(x2, y2)
+                mctx.lineTo(x2 - dc * h - dr * h * 0.8, y2 - dr * h - dc * h * 0.8)
+                mctx.lineTo(x2 - dc * h + dr * h * 0.8, y2 - dr * h + dc * h * 0.8)
+                mctx.closePath(); mctx.fill()
+            if show_numbers and not is_wall and not same((r, c), maze.goal) and learned:
+                v = max(values)
+                label = f"{v:.0f}" if abs(v) >= 10 else f"{v:.1f}"
+                if label in ("-0.0", "-0"):
+                    label = label[1:]
+                dark = sum(color) / 3 < 140
+                mctx.fillStyle = "#fff" if dark else rgb(COL["wall"])
+                mctx.fillText(label, cx, cy + (-CELL * 0.18 if show_arrows else 0))
+
+    for (r, c) in path_cells:
+        off = CELL * 0.3 if show_numbers and not same((r, c), maze.goal) else 0
+        mctx.fillStyle = rgb(COL["path"])
+        mctx.beginPath()
+        mctx.arc(c * CELL + CELL / 2, r * CELL + CELL / 2 + off, max(3, CELL * (0.08 if off else 0.12)), 0, 2 * math.pi)
+        mctx.fill()
+    if is_training() and el("speed").value == "watch":
+        r, c = run["state"]
+        mctx.strokeStyle = rgb(COL["path"])
+        mctx.lineWidth = 3
+        mctx.beginPath()
+        mctx.arc(c * CELL + CELL / 2, r * CELL + CELL / 2, CELL * 0.3, 0, 2 * math.pi)
+        mctx.stroke()
+    if hover is not None:
+        mctx.strokeStyle = rgb(COL["path"])
+        mctx.lineWidth = 2
+        mctx.strokeRect(hover[1] * CELL + 1, hover[0] * CELL + 1, CELL - 2, CELL - 2)
+
+
+# =====================================================================
+# Mouse: drawing walls, placing start/goal, hover tooltip
+# =====================================================================
+tool, painting, hover = "wall", None, None
+tip = el("tip")
+ACTION_NAMES = ["up", "down", "left", "right"]
+
+
+def cell_at(e):
+    rect = canvas.getBoundingClientRect()
+    c = math.floor((e.clientX - rect.left) / CELL)
+    r = math.floor((e.clientY - rect.top) / CELL)
+    return (r, c) if 0 <= r < maze.rows and 0 <= c < maze.cols else None
+
+
+def apply_tool(cell, first):
+    global painting
+    r, c = cell
+    if tool == "wall":
+        if same(cell, maze.start) or same(cell, maze.goal):
+            return False
+        if first:
+            painting = 0 if maze.walls[r][c] else 1
+        if maze.walls[r][c] == painting:
+            return False
+        maze.walls[r][c] = painting
+        return True
+    if tool == "start" and not same(cell, maze.goal) and not same(cell, maze.start):
+        maze.start = cell
+        maze.walls[r][c] = 0
+        return True
+    if tool == "goal" and not same(cell, maze.start) and not same(cell, maze.goal):
+        maze.goal = cell
+        maze.walls[r][c] = 0
+        return True
+    return False
+
+
+def on_pointer_down(e):
+    global painting
+    cell = cell_at(e)
+    if cell is None:
+        return
+    canvas.setPointerCapture(e.pointerId)
+    if apply_tool(cell, True):
+        maze_changed()
+    if tool != "wall":
+        painting = None
+    show_tip(e, cell)
+
+
+def on_pointer_move(e):
+    global hover
+    cell = cell_at(e)
+    if painting is not None and cell is not None and tool == "wall" and apply_tool(cell, False):
+        maze_changed()
+    hover = cell
+    show_tip(e, cell)
+    if not is_training():
+        draw()
+
+
+def on_pointer_up(e):
+    global painting
+    painting = None
+
+
+def on_pointer_leave(e):
+    global hover
+    hover = None
+    tip.style.display = "none"
+    if not is_training():
+        draw()
+
+
+on(canvas, "pointerdown", on_pointer_down)
+on(canvas, "pointermove", on_pointer_move)
+on(canvas, "pointerup", on_pointer_up)
+on(canvas, "pointerleave", on_pointer_leave)
+
+
+def show_tip(e, cell):
+    if cell is None:
+        tip.style.display = "none"
+        return
+    r, c = cell
+    html = f"<div>Square ({r}, {c}){' · start' if same(cell, maze.start) else ''}{' · goal' if same(cell, maze.goal) else ''}</div>"
+    if maze.walls[r][c]:
+        html += "<div>Wall</div>"
+    elif same(cell, maze.goal):
+        html += "<div>Episode ends here</div>"
+    else:
+        values = agent.values(cell)
+        best = 0
+        for k in range(1, 4):
+            if values[k] > values[best]:
+                best = k
+        tied = not any(values)
+        for k in range(4):
+            line = f"Q {ACTION_NAMES[k].ljust(5)} {values[k]:.2f}"
+            text = f"<b>{line}  ← best</b>" if not tied and k == best else line
+            html += f'<div style="font-family:ui-monospace,monospace">{text}</div>'
+    tip.innerHTML = html
+    tip.style.display = "block"
+    wrap = el("mazeWrap").getBoundingClientRect()
+    x = e.clientX - wrap.left + 14
+    y = e.clientY - wrap.top + 14
+    if x + tip.offsetWidth > wrap.width:
+        x = e.clientX - wrap.left - tip.offsetWidth - 14
+    if y + tip.offsetHeight > wrap.height:
+        y = e.clientY - wrap.top - tip.offsetHeight - 14
+    tip.style.left = f"{x}px"
+    tip.style.top = f"{y}px"
+
+
+# =====================================================================
+# Chart: steps per episode
+# =====================================================================
+chart = el("chart")
+cctx = chart.getContext("2d")
+chart_tip = el("chartTip")
+PAD = {"l": 44, "r": 12, "t": 8, "b": 28}
+chart_hover = None
+
+
+def moving_avg(i):
+    """Average steps over the 20 episodes ending at episode i."""
+    window_ = log[max(0, i - 19): i + 1]
+    return sum(d["steps"] for d in window_) / len(window_)
+
+
+def chart_geom():
+    w, h = chart.clientWidth, chart.clientHeight
+
+    def X(e):   # episode number -> x pixel
+        return PAD["l"] + (w - PAD["l"] - PAD["r"]) * (0 if P["episodes"] <= 1 else e / (P["episodes"] - 1))
+
+    def Y(s):   # number of steps -> y pixel
+        return PAD["t"] + (h - PAD["t"] - PAD["b"]) * (1 - s / P["maxSteps"])
+
+    return w, h, X, Y
+
+
+def draw_chart():
+    dpr = window.devicePixelRatio or 1
+    w, h, X, Y = chart_geom()
+    chart.width = w * dpr
+    chart.height = h * dpr
+    cctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    cctx.clearRect(0, 0, w, h)
+    cctx.font = "11px system-ui, sans-serif"
+    cctx.fillStyle = "#666"
+    cctx.strokeStyle = "#e7e7e7"
+    cctx.lineWidth = 1
+    # y gridlines
+    cctx.textAlign = "right"
+    cctx.textBaseline = "middle"
+    for k in range(5):
+        s = js_round(P["maxSteps"] * k / 4)
+        y = Y(s)
+        cctx.beginPath(); cctx.moveTo(PAD["l"], y); cctx.lineTo(w - PAD["r"], y); cctx.stroke()
+        cctx.fillText(str(s), PAD["l"] - 6, y)
+    # x labels
+    cctx.textAlign = "center"
+    cctx.textBaseline = "top"
+    for k in range(5):
+        e = js_round((P["episodes"] - 1) * k / 4)
+        cctx.fillText(str(e + 1), X(e), h - PAD["b"] + 8)
+    cctx.strokeStyle = "#c2c2c2"
+    cctx.beginPath(); cctx.moveTo(PAD["l"], Y(0)); cctx.lineTo(w - PAD["r"], Y(0)); cctx.stroke()
+    # shortest possible
+    if shortest is not None and shortest <= P["maxSteps"]:
+        cctx.strokeStyle = "#666"
+        cctx.setLineDash(to_js([4, 4]))   # to_js turns the Python list into a JavaScript array
+        cctx.beginPath(); cctx.moveTo(PAD["l"], Y(shortest)); cctx.lineTo(w - PAD["r"], Y(shortest)); cctx.stroke()
+        cctx.setLineDash(to_js([]))
+    if not log:
+        cctx.fillStyle = "#666"
+        cctx.textAlign = "center"
+        cctx.textBaseline = "middle"
+        cctx.fillText("Train the agent to see how many steps each episode takes.", (PAD["l"] + w) / 2, (PAD["t"] + h - PAD["b"]) / 2)
+        return
+    cctx.lineJoin = "round"
+    # each episode (faint line)
+    cctx.strokeStyle = "rgba(37,125,224,0.35)"
+    cctx.lineWidth = 1
+    cctx.beginPath()
+    for i, d in enumerate(log):
+        if i == 0:
+            cctx.moveTo(X(i), Y(d["steps"]))
+        else:
+            cctx.lineTo(X(i), Y(d["steps"]))
+    cctx.stroke()
+    # 20-episode average (a running total, so it stays fast for long runs)
+    cctx.strokeStyle = "#257de0"
+    cctx.lineWidth = 2
+    cctx.beginPath()
+    total = 0
+    for i, d in enumerate(log):
+        total += d["steps"]
+        if i >= 20:
+            total -= log[i - 20]["steps"]
+        avg = total / min(i + 1, 20)
+        if i == 0:
+            cctx.moveTo(X(i), Y(avg))
+        else:
+            cctx.lineTo(X(i), Y(avg))
+    cctx.stroke()
+    if chart_hover is not None and chart_hover < len(log):
+        x = X(chart_hover)
+        cctx.strokeStyle = "#c2c2c2"
+        cctx.lineWidth = 1
+        cctx.beginPath(); cctx.moveTo(x, PAD["t"]); cctx.lineTo(x, Y(0)); cctx.stroke()
+        cctx.fillStyle = "#257de0"
+        cctx.strokeStyle = "#fff"
+        cctx.lineWidth = 2
+        cctx.beginPath(); cctx.arc(x, Y(moving_avg(chart_hover)), 4, 0, 2 * math.pi); cctx.fill(); cctx.stroke()
+
+
+def on_chart_move(e):
+    global chart_hover
+    if not log:
+        return
+    rect = chart.getBoundingClientRect()
+    w = chart_geom()[0]
+    frac = (e.clientX - rect.left - PAD["l"]) / (w - PAD["l"] - PAD["r"])
+    i = js_round(frac * (P["episodes"] - 1))
+    if i < 0 or i >= len(log):
+        chart_hover = None
+        chart_tip.style.display = "none"
+        draw_chart()
+        return
+    chart_hover = i
+    draw_chart()
+    d = log[i]
+    chart_tip.innerHTML = (f"Episode {i + 1}: {d['steps']} steps{'' if d['reached'] else ' (gave up)'}"
+                           f"<br>20-episode average: {moving_avg(i):.1f}")
+    chart_tip.style.display = "block"
+    x = e.clientX - rect.left + 12
+    if x + chart_tip.offsetWidth > rect.width:
+        x -= chart_tip.offsetWidth + 24
+    chart_tip.style.left = f"{x}px"
+    chart_tip.style.top = "8px"
+
+
+def on_chart_leave(e):
+    global chart_hover
+    chart_hover = None
+    chart_tip.style.display = "none"
+    draw_chart()
+
+
+on(chart, "mousemove", on_chart_move)
+on(chart, "mouseleave", on_chart_leave)
+
+
+# =====================================================================
+# UI wiring
+# =====================================================================
+def set_msg(text, kind=""):
+    m = el("msg")
+    m.textContent = text
+    m.className = kind
+
+
+def set_buttons(training):
+    el("btnStop").disabled = not training
+    el("btnLive").disabled = training
+
+
+def update_stats():
+    el("sEp").textContent = f"{len(log)} / {P['episodes']}" if log else "0"
+    el("sEps").textContent = f"{run['eps']:.3f}" if run is not None else "–"
+    el("sSteps").textContent = str(log[-1]["steps"]) if log else "–"
+    p = "–"
+    if path_cells:
+        p = f"{len(path_cells) - 1} / {shortest}" if same(path_cells[-1], maze.goal) else f"no route / {shortest}"
+    elif shortest is not None:
+        p = f"– / {shortest}"
+    el("sPath").textContent = p
+
+
+def on_stop(e=None):
+    stop_training()
+    draw()
+    update_stats()
+
+
+def on_random(e):
+    read_params()
+    maze.randomise(P["density"] / 100)
+    maze_changed()
+
+
+def on_clear(e):
+    maze.clear()
+    maze_changed()
+
+
+def on_tool_click(e):
+    global tool
+    tool = e.currentTarget.dataset.tool
+    for b in document.querySelectorAll("#tools button"):
+        b.classList.toggle("on", b.dataset.tool == tool)
+
+
+def on_method_change(e):
+    global agent
+    stop_training()
+    read_params()
+    agent = make_agent()
+    maze_changed(f"Switched to {agent.name}. Press ▶ Train (live) to watch it learn.")
+
+
+on(el("btnLive"), "click", lambda e: start_live())
+on(el("btnInstant"), "click", lambda e: train_instantly())
+on(el("btnStop"), "click", on_stop)
+on(el("btnResetQ"), "click", lambda e: maze_changed("Learning reset. Every Q value is back to 0."))
+on(el("btnCompare"), "click", lambda e: compare())
+on(el("btnRandom"), "click", on_random)
+on(el("btnClear"), "click", on_clear)
+on(method, "change", on_method_change)
+for b in document.querySelectorAll("#tools button"):
+    on(b, "click", on_tool_click)
+for box_id in ("showValues", "showNumbers", "showArrows"):
+    on(el(box_id), "change", lambda e: draw())
+on(el("speed"), "change", lambda e: draw())
+
+
+def resize_maze(rows, cols):
+    maze.resize(rows, cols)
+    maze_changed()
+
+
+def on_setting_changed(e):
+    read_params()
+    if (P["rows"], P["cols"]) != (maze.rows, maze.cols):
+        resize_maze(P["rows"], P["cols"])
+    else:
+        if not is_training():
+            draw_chart()
+        update_stats()
+
+
+for f in FIELDS:
+    on(el(f), "change", on_setting_changed)
+
+
+def on_reset_defaults(e):
+    for f in FIELDS:
+        el(f).value = DEFAULTS[f]
+    el("speed").value = "5"
+    read_params()
+    if (P["rows"], P["cols"]) != (maze.rows, maze.cols):
+        resize_maze(P["rows"], P["cols"])
+    else:
+        draw_chart()
+        update_stats()
+
+
+on(el("resetDefaults"), "click", on_reset_defaults)
+
+
+def on_key(e):
+    if e.target.matches("input, select, textarea") or e.ctrlKey or e.metaKey or e.altKey:
+        return
+    k = e.key.lower()
+
+    def flip(box_id):
+        box = el(box_id)
+        box.checked = not box.checked
+        draw()
+
+    if k == "l":
+        start_live()
+    elif k == "t":
+        train_instantly()
+    elif k == "c":
+        compare()
+    elif k == "v":
+        flip("showValues")
+    elif k == "n":
+        flip("showNumbers")
+    elif k == "a":
+        flip("showArrows")
+    elif k == "escape":
+        on_stop()
+
+
+on(document, "keydown", on_key)
+on(window, "resize", lambda e: (layout(), draw(), draw_chart()))
+
+# Python has loaded: switch the buttons on (they start disabled in the HTML)
+for button_id in ("btnLive", "btnInstant", "btnResetQ", "btnRandom", "btnClear", "btnCompare", "resetDefaults"):
+    el(button_id).disabled = False
+
+# start with a ready-made maze so a visitor can press Train straight away
+maze.randomise(P["density"] / 100, seeded_random(7))
+maze_changed("Press ▶ Train (live) to watch the agent learn, or draw your own maze first.")
 </script>
 </body>
 </html>
