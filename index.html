@@ -301,7 +301,8 @@ ACTIONS = [(-1, 0), (1, 0), (0, -1), (0, 1)]           # 0 up, 1 down, 2 left, 3
 <script type="py" config='{
   "files": {
     "./maze_builder.py": "",
-    "./q_learning.py": ""
+    "./q_learning.py": "", 
+    "./sarsa.py": ""
   }
 }'>
 # =====================================================================
@@ -317,11 +318,12 @@ from pyscript.ffi import create_proxy, to_js
 
 import maze_builder
 import q_learning
+import sarsa
 
 # Every learning technique the "Method" menu offers. To add one:
 # list its file in "files" above, import it, and add its Agent here.
 AGENTS = [
-    q_learning.Agent,
+    q_learning.Agent, sarsa.Agent
 ]
 
 
